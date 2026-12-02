@@ -22,11 +22,13 @@ window.SAMPLE_DATA = {
   stations: [
     {
       id: "stn-1",
-      name: "VoltQueue Demo Station 1",
-      location: "Demo Location A (Sample Coordinates)",
+      name: "VoltQueue ESP32 Station 1",
+      location: "Prototype Model Station (ESP32 Sensor Node)",
       isDemo: true,
-      mapX: 170,
-      mapY: 135,
+      isModelStation: true,
+      deviceType: "ESP32",
+      mapX: 270,
+      mapY: 155,
       arrivalRate: 3.0,
       serviceRate: 2.0,
       bays: [
@@ -34,66 +36,16 @@ window.SAMPLE_DATA = {
           id: 1,
           name: "Bay 1",
           status: "Occupied",
-          sensorState: "Demo: Vehicle detected"
+          sensorState: "Demo: Vehicle detected (Awaiting ESP32)"
         },
         {
           id: 2,
           name: "Bay 2",
           status: "Available",
-          sensorState: "Demo: Bay clear"
+          sensorState: "Demo: Bay clear (Awaiting ESP32)"
         }
       ],
       queueCount: 0
-    },
-    {
-      id: "stn-2",
-      name: "VoltQueue Demo Station 2",
-      location: "Demo Location B (Sample Coordinates)",
-      isDemo: true,
-      mapX: 355,
-      mapY: 95,
-      arrivalRate: 2.0,
-      serviceRate: 2.0,
-      bays: [
-        {
-          id: 1,
-          name: "Bay 1",
-          status: "Occupied",
-          sensorState: "Demo: Vehicle detected"
-        },
-        {
-          id: 2,
-          name: "Bay 2",
-          status: "Occupied",
-          sensorState: "Demo: Vehicle detected"
-        }
-      ],
-      queueCount: 0
-    },
-    {
-      id: "stn-3",
-      name: "VoltQueue Demo Station 3",
-      location: "Demo Location C (Sample Coordinates)",
-      isDemo: true,
-      mapX: 385,
-      mapY: 235,
-      arrivalRate: 2.6,
-      serviceRate: 2.0,
-      bays: [
-        {
-          id: 1,
-          name: "Bay 1",
-          status: "Occupied",
-          sensorState: "Demo: Vehicle detected"
-        },
-        {
-          id: 2,
-          name: "Bay 2",
-          status: "Occupied",
-          sensorState: "Demo: Vehicle detected"
-        }
-      ],
-      queueCount: 2
     }
   ]
 };

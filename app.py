@@ -82,12 +82,12 @@ def api_stations():
     return jsonify({"stations": [enrich_station(s) for s in STATIONS]})
 
 
-# ==================== IOT SENSOR ENDPOINT (NodeMCU) ====================
+# ==================== IOT SENSOR ENDPOINT (ESP32) ====================
 @app.route("/api/iot/sensor", methods=["POST"])
 def api_iot_sensor():
     """
-    Optional local endpoint for testing NodeMCU + IR sensor payloads
-    before connecting Firebase.
+    Endpoint for receiving ESP32 + IR sensor payloads
+    (or Firebase sync) for the prototype station.
 
     Expected JSON payload examples:
       {"station_id": "stn-1", "bay_id": 1, "ir_detected": true, "queue_count": 2}
@@ -126,7 +126,7 @@ def api_iot_sensor():
             return jsonify({"error": "Provide 'ir_detected' (boolean) or 'event' ('occupied'/'available')"}), 400
 
         bay["status"] = "Occupied" if occupied else "Available"
-        bay["sensorState"] = "Vehicle detected (NodeMCU)" if occupied else "Bay clear (NodeMCU)"
+        bay["sensorState"] = "Vehicle detected (ESP32)" if occupied else "Bay clear (ESP32)"
 
     if "queue_count" in data:
         try:
@@ -134,6 +134,7 @@ def api_iot_sensor():
         except ValueError:
             return jsonify({"error": "queue_count must be an integer"}), 400
 
+    station["isDemo"] = False
     APP_META["dataSource"] = "iot"
     APP_META["isDemo"] = False
     APP_META["iotConnected"] = True

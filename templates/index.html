@@ -27,8 +27,8 @@
       </button>
 
       <nav class="nav-links hidden" id="navLinks">
-        <button class="nav-btn active" data-section="dashboard">Dashboard</button>
-        <button class="nav-btn" data-section="stations">Nearby Stations</button>
+        <button class="nav-btn active" data-section="stations">Find Station</button>
+        <button class="nav-btn" data-section="dashboard">Dashboard</button>
         <button class="nav-btn" data-section="profile" id="navProfileBtn">Profile</button>
       </nav>
     </div>
@@ -261,28 +261,66 @@
       </div>
     </section>
 
-    <!-- ==================== SECTION 2: NEARBY STATIONS & MAP ==================== -->
+    <!-- ==================== SECTION 2: FIND STATION (NEARBY & JOURNEY) & MAP ==================== -->
     <section id="section-stations" class="page-section">
       <div class="section-header">
         <div>
           <div class="title-with-badge">
-            <h1>Nearby Stations</h1>
+            <h1>Find Charging Station</h1>
             <span class="badge badge-sample" id="stationsDemoBadge">DEMO DATA</span>
           </div>
-          <p class="subtitle">Select a station on the map or list to view bay availability, queue count, and wait time</p>
+          <p class="subtitle">Search nearby or enter your journey start &amp; end to view our ESP32 model station on the map</p>
         </div>
         <div class="header-actions">
-          <button class="btn btn-outline" id="requestLocationBtn">Use My Location</button>
+          <button class="btn btn-outline hidden" id="resetSearchBtn">Clear Search</button>
+          <button class="btn btn-outline" id="stationsRefreshBtn" title="Refresh ESP32 status">Refresh</button>
         </div>
       </div>
 
-      <!-- Browser Location Permission Status -->
+      <!-- Search Options Card: Nearby Station + Journey Start & End -->
+      <article class="card search-card">
+        <div class="card-body search-options-grid">
+          <!-- Option 1: Nearby Station -->
+          <div class="search-option-box">
+            <div class="search-option-header">
+              <h3>Nearby Station</h3>
+              <span class="badge badge-info">GPS / Area</span>
+            </div>
+            <div class="search-inline-row">
+              <input type="text" id="nearbyLocationInput" placeholder="Enter area or leave blank for GPS" />
+            </div>
+            <div class="search-btn-row">
+              <button type="button" class="btn btn-primary btn-sm" id="searchNearbyBtn">Search Nearby Station</button>
+              <button type="button" class="btn btn-outline btn-sm" id="requestLocationBtn">Use My Location</button>
+            </div>
+          </div>
+
+          <!-- Option 2: Journey Start & End -->
+          <form id="journeySearchForm" class="search-option-box" novalidate>
+            <div class="search-option-header">
+              <h3>Journey Route Search</h3>
+              <span class="badge badge-available">Start &rarr; End</span>
+            </div>
+            <div class="journey-inputs-row">
+              <input type="text" id="journeyStartInput" placeholder="Journey Start (e.g., Campus Gate)" required />
+              <input type="text" id="journeyEndInput" placeholder="Journey End (e.g., City Center)" required />
+            </div>
+            <div class="search-btn-row">
+              <button type="submit" class="btn btn-primary btn-sm" id="searchJourneyBtn">Search Along Journey</button>
+              <button type="button" class="btn btn-outline btn-sm" id="fillStartGpsBtn">Start = My Location</button>
+            </div>
+          </form>
+        </div>
+        <div class="form-error-box hidden search-error-banner" id="searchFormError"></div>
+      </article>
+
+      <!-- Browser Location / Search Status -->
       <div class="location-bar" id="locationStatusBar">
-        <span id="locationStatusText">Location access helps show stations near you once live station coordinates are configured.</span>
+        <span id="locationStatusText">Choose Nearby Station or enter Journey Start &amp; End to search for our ESP32 charging station.</span>
       </div>
 
       <div class="two-col-grid stations-layout">
-        <!-- Left: Selected Station Details + Station List -->
+        <!-- Left: Selected Station Details + Search Result (1 ESP32 Station) -->
         <div class="stations-left">
           <article class="card" id="selectedStationCard">
             <!-- Populated by app.js -->
@@ -290,8 +328,8 @@
 
           <article class="card">
             <div class="card-header">
-              <h3>Available Demo Stations</h3>
-              <span class="badge badge-sample" id="nearbyCountBadge">3 Demo Stations</span>
+              <h3>Search Results</h3>
+              <span class="badge badge-sample" id="nearbyCountBadge">Search to View</span>
             </div>
             <div class="card-body">
               <div class="station-list" id="stationList">
@@ -305,23 +343,22 @@
         <article class="card map-card">
           <div class="card-header">
             <h3>Station Map</h3>
-            <span class="badge badge-sample" id="mapStatusBadge">Demo Fallback Map</span>
+            <span class="badge badge-sample" id="mapStatusBadge">ESP32 Model Map</span>
           </div>
           <div class="card-body">
             <div class="map-fallback-alert" id="mapConfigNotice">
-              <strong>Demo Map Fallback:</strong> Live map tiles and real station GPS coordinates are not configured yet. Showing interactive demo station markers so you can preview station selection.
-              <br />
-              <span class="tiny-note">To enable live maps later, add your map API key and station coordinates in <code>static/js/firebase_service.js</code>.</span>
+              <strong>Model Map View:</strong> Showing interactive map for our 1 ESP32 prototype station (Bay 1 &amp; Bay 2). Live ESP32 updates sync via <code>/api/iot/sensor</code> or Firebase.
             </div>
 
             <div class="map-container" id="fallbackMap">
-              <!-- Interactive SVG Demo Map rendered by app.js -->
+              <!-- Interactive SVG Map rendered by app.js -->
             </div>
 
             <div class="map-legend">
               <span><i class="legend-dot green"></i> Bay Available</span>
               <span><i class="legend-dot amber"></i> All Bays Occupied</span>
-              <span><i class="legend-dot user"></i> Your Location Indicator</span>
+              <span><i class="legend-dot user"></i> Your Location / Start</span>
+              <span><i class="legend-dot end"></i> Journey End</span>
             </div>
           </div>
         </article>
@@ -399,7 +436,7 @@
               <div class="info-item">
                 <strong>Station &amp; Sensor Feed</strong>
                 <p class="muted" id="profileSensorStatus">
-                  Currently displaying demo data. Firebase is not configured yet (planned flow: NodeMCU sensors &rarr; Firebase &rarr; VoltQueue).
+                  Currently displaying demo data. Firebase is not configured yet (planned flow: ESP32 sensors &rarr; Firebase / API &rarr; VoltQueue).
                 </p>
               </div>
               <div class="info-item">

@@ -4,8 +4,8 @@
  * Sensor & Station Data Service for VoltQueue.
  *
  * Planned Live Data Flow:
- *   NodeMCU (IR / Ultrasonic Sensors)
- *     -> Firebase Realtime Database / Firestore
+ *   ESP32 (IR / Ultrasonic Sensors)
+ *     -> Firebase Realtime Database / Firestore (or Flask /api/iot/sensor)
  *     -> firebase_service.js
  *     -> VoltQueue Web App UI
  *

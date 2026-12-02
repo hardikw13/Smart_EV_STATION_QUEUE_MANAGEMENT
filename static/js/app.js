@@ -36,7 +36,14 @@
     location: {
       status: "idle", // idle | requesting | granted | denied | unsupported
       coords: null,
-      message: "Location access helps show nearby stations once live station coordinates are configured."
+      message: "Choose Nearby Station or enter Journey Start & End to search for our ESP32 charging station."
+    },
+    search: {
+      hasSearched: false,
+      mode: null, // "nearby" | "journey"
+      nearbyQuery: "",
+      start: "",
+      end: ""
     }
   };
 
@@ -47,9 +54,9 @@
     bindStationHandlers();
     bindModalHandlers();
 
-    // User flow: show Login / Sign Up as initial screen unless already signed in or in guest mode
+    // User flow: after login/guest, open station search + map directly
     if (state.user || state.isGuest) {
-      state.activeSection = "dashboard";
+      state.activeSection = "stations";
     } else {
       state.activeSection = "auth";
     }
@@ -113,6 +120,20 @@
     return state.stations.find((s) => s.id === state.selectedStationId) || state.stations[0];
   }
 
+  function getModelStation() {
+    return (
+      state.stations.find((s) => s.isModelStation || s.id === "stn-1") ||
+      state.stations[0] ||
+      null
+    );
+  }
+
+  function getSearchedStations() {
+    if (!state.search.hasSearched) return [];
+    const modelStation = getModelStation();
+    return modelStation ? [modelStation] : [];
+  }
+
   function isAppEntered() {
     return Boolean(state.user || state.isGuest);
   }
@@ -130,7 +151,7 @@
     document.getElementById("brandLink").addEventListener("click", (e) => {
       e.preventDefault();
       if (isAppEntered()) {
-        switchSection("dashboard");
+        switchSection("stations");
       } else {
         switchSection("auth");
       }
@@ -210,13 +231,13 @@
       banner.classList.add("live-iot");
       dot.className = "dot-indicator live";
       label.innerHTML = state.meta.firebaseConfigured
-        ? "<strong>Live Sensor Data:</strong> Connected to Firebase station feed."
-        : "<strong>Live Sensor Data:</strong> Receiving NodeMCU sensor updates.";
+        ? "<strong>Live ESP32 Data:</strong> Connected to Firebase station feed."
+        : "<strong>Live ESP32 Data:</strong> Receiving ESP32 sensor updates.";
     } else {
       banner.classList.remove("live-iot");
       dot.className = "dot-indicator sample";
       label.innerHTML =
-        "<strong>DEMO DATA:</strong> Showing sample station &amp; sensor values. Firebase is not connected yet.";
+        "<strong>DEMO DATA:</strong> Showing sample ESP32 model values until live ESP32 / Firebase is connected.";
     }
 
     syncText.textContent = `Last updated: ${state.meta.lastUpdated || "--"}`;
@@ -306,11 +327,123 @@
     `;
   }
 
-  // ==================== NEARBY STATIONS & MAP ====================
+  // ==================== NEARBY STATIONS, JOURNEY SEARCH & MAP ====================
   function bindStationHandlers() {
     document.getElementById("requestLocationBtn").addEventListener("click", () => {
       requestUserLocation(true);
     });
+
+    document.getElementById("stationsRefreshBtn").addEventListener("click", async () => {
+      await loadAppState();
+      showToast("ESP32 station status refreshed");
+    });
+
+    document.getElementById("searchNearbyBtn").addEventListener("click", () => {
+      const nearbyInput = document.getElementById("nearbyLocationInput");
+      const query = nearbyInput.value.trim();
+      clearSearchError();
+
+      if (!query && state.location.status === "idle") {
+        requestUserLocation(false);
+      }
+
+      const modelStation = getModelStation();
+      if (modelStation) {
+        state.selectedStationId = modelStation.id;
+      }
+
+      state.search = {
+        hasSearched: true,
+        mode: "nearby",
+        nearbyQuery: query,
+        start: "",
+        end: ""
+      };
+
+      renderStationsSection();
+      renderDashboard();
+      showToast("Found 1 ESP32 model station nearby");
+    });
+
+    document.getElementById("journeySearchForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const startInput = document.getElementById("journeyStartInput");
+      const endInput = document.getElementById("journeyEndInput");
+      const start = startInput.value.trim();
+      const end = endInput.value.trim();
+
+      if (!start || !end) {
+        showSearchError("Please enter both Journey Start and Journey End locations.");
+        if (!start) startInput.focus();
+        else endInput.focus();
+        return;
+      }
+
+      clearSearchError();
+      const modelStation = getModelStation();
+      if (modelStation) {
+        state.selectedStationId = modelStation.id;
+      }
+
+      state.search = {
+        hasSearched: true,
+        mode: "journey",
+        nearbyQuery: "",
+        start,
+        end
+      };
+
+      renderStationsSection();
+      renderDashboard();
+      showToast("Found 1 ESP32 model station on your journey");
+    });
+
+    document.getElementById("fillStartGpsBtn").addEventListener("click", () => {
+      const startInput = document.getElementById("journeyStartInput");
+      if (state.location.coords) {
+        startInput.value = `My Location (${state.location.coords.lat}, ${state.location.coords.lng})`;
+      } else {
+        startInput.value = "My Current Location";
+        requestUserLocation(true);
+      }
+      clearSearchError();
+    });
+
+    document.getElementById("resetSearchBtn").addEventListener("click", () => {
+      resetStationSearch();
+    });
+  }
+
+  function resetStationSearch() {
+    state.search = {
+      hasSearched: false,
+      mode: null,
+      nearbyQuery: "",
+      start: "",
+      end: ""
+    };
+    const nearbyInput = document.getElementById("nearbyLocationInput");
+    const startInput = document.getElementById("journeyStartInput");
+    const endInput = document.getElementById("journeyEndInput");
+    if (nearbyInput) nearbyInput.value = "";
+    if (startInput) startInput.value = "";
+    if (endInput) endInput.value = "";
+    clearSearchError();
+    renderStationsSection();
+  }
+
+  function showSearchError(msg) {
+    const errBox = document.getElementById("searchFormError");
+    if (!errBox) return;
+    errBox.textContent = msg;
+    errBox.classList.remove("hidden");
+  }
+
+  function clearSearchError() {
+    const errBox = document.getElementById("searchFormError");
+    if (!errBox) return;
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
   }
 
   function requestUserLocation(showFeedback = false) {
@@ -318,7 +451,7 @@
       state.location = {
         status: "unsupported",
         coords: null,
-        message: "Browser location is not supported here. Showing demo station map."
+        message: "Browser location is not supported here. You can still search Nearby or Journey Start & End."
       };
       renderLocationStatus();
       renderProfileSection();
@@ -339,8 +472,12 @@
         state.location = {
           status: "granted",
           coords: { lat, lng },
-          message: `Location access granted (${lat}, ${lng}). Displaying demo stations because live station GPS coordinates are not configured yet.`
+          message: `Location active (${lat}, ${lng}). Ready to show our ESP32 model station.`
         };
+        const startInput = document.getElementById("journeyStartInput");
+        if (startInput && startInput.value === "My Current Location") {
+          startInput.value = `My Location (${lat}, ${lng})`;
+        }
         renderLocationStatus();
         renderFallbackMap();
         renderProfileSection();
@@ -350,12 +487,12 @@
         state.location = {
           status: "denied",
           coords: null,
-          message: "Location permission was denied or unavailable. Showing demo station map."
+          message: "Location permission was denied or unavailable. You can search by area or Journey Start & End."
         };
         renderLocationStatus();
         renderFallbackMap();
         renderProfileSection();
-        if (showFeedback) showToast("Location unavailable — showing demo stations");
+        if (showFeedback) showToast("Location unavailable — search manually or by journey");
       },
       { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
     );
@@ -366,6 +503,21 @@
     const text = document.getElementById("locationStatusText");
     bar.classList.remove("granted", "denied");
 
+    if (state.search.hasSearched) {
+      bar.classList.add("granted");
+      if (state.search.mode === "journey") {
+        text.textContent = `Showing 1 ESP32 model station along journey: ${state.search.start} → ${state.search.end}`;
+      } else {
+        const areaText = state.search.nearbyQuery
+          ? `near "${state.search.nearbyQuery}"`
+          : state.location.coords
+            ? `near your location (${state.location.coords.lat}, ${state.location.coords.lng})`
+            : "nearby";
+        text.textContent = `Showing 1 ESP32 model station ${areaText}.`;
+      }
+      return;
+    }
+
     if (state.location.status === "granted") {
       bar.classList.add("granted");
     } else if (state.location.status === "denied" || state.location.status === "unsupported") {
@@ -375,34 +527,74 @@
     text.textContent = state.location.message;
   }
 
-  function renderStationsSection() {
-    const station = getSelectedStation();
-    if (!station) return;
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
 
-    const isDemo = Boolean(state.meta.isDemo || station.isDemo);
-    document.getElementById("stationsDemoBadge").classList.toggle("hidden", !isDemo);
+  function renderStationsSection() {
+    const results = getSearchedStations();
+    const station = results[0] || null;
+    const isGlobalDemo = Boolean(state.meta.isDemo || (getModelStation() && getModelStation().isDemo));
+
+    document.getElementById("stationsDemoBadge").classList.toggle("hidden", !isGlobalDemo);
+    document.getElementById("resetSearchBtn").classList.toggle("hidden", !state.search.hasSearched);
     renderLocationStatus();
 
-    // Map config / demo fallback alert
     const mapNotice = document.getElementById("mapConfigNotice");
     const mapBadge = document.getElementById("mapStatusBadge");
-    const showFallbackNotice = !state.meta.mapConfigured || isDemo;
-    mapNotice.classList.toggle("hidden", !showFallbackNotice);
-    mapBadge.textContent = state.meta.mapConfigured ? "Map Ready" : "Demo Fallback Map";
+    mapNotice.classList.toggle("hidden", !isGlobalDemo && state.meta.iotConnected);
+    mapBadge.textContent = state.meta.iotConnected ? "ESP32 Live Map" : "ESP32 Model Map";
 
-    // Selected Station Details card
     const detailCard = document.getElementById("selectedStationCard");
+    const listEl = document.getElementById("stationList");
+    const countBadge = document.getElementById("nearbyCountBadge");
+
+    if (!state.search.hasSearched || !station) {
+      detailCard.innerHTML = `
+        <div class="card-header">
+          <h3>Search to View Station</h3>
+          <span class="badge badge-neutral">1 ESP32 Model Ready</span>
+        </div>
+        <div class="card-body">
+          <p class="muted small-note">
+            Use <strong>Search Nearby Station</strong> or enter your <strong>Journey Start &amp; End</strong> above to locate our ESP32-connected charging station on the map.
+          </p>
+        </div>
+      `;
+      countBadge.textContent = "Search to View";
+      listEl.innerHTML = `
+        <div class="search-empty-state">
+          No search run yet. After searching, only our <strong>1 ESP32 model station</strong> will be displayed here and on the map.
+        </div>
+      `;
+      renderFallbackMap();
+      return;
+    }
+
+    const isDemo = Boolean(state.meta.isDemo || station.isDemo);
+    const matchContext =
+      state.search.mode === "journey"
+        ? `Journey route: ${escapeHtml(state.search.start)} → ${escapeHtml(state.search.end)}`
+        : state.search.nearbyQuery
+          ? `Nearby area: ${escapeHtml(state.search.nearbyQuery)}`
+          : "Nearby current location";
+
     detailCard.innerHTML = `
       <div class="card-header">
         <div>
-          <h3>${station.name}</h3>
+          <h3>${escapeHtml(station.name)}</h3>
         </div>
         <span class="badge ${station.availableBays > 0 ? "badge-available" : "badge-occupied"}">
           ${station.availableBays} / ${station.totalBays} Available
         </span>
       </div>
       <div class="card-body">
-        <p class="muted small-note">${station.location}</p>
+        <p class="muted small-note">${escapeHtml(station.location)}</p>
+        <p class="small-note"><strong>Match:</strong> ${matchContext}</p>
         <div class="station-detail-grid">
           <div class="detail-chip">
             <span>Available Bays</span>
@@ -418,11 +610,11 @@
           </div>
           <div class="detail-chip">
             <span>Estimated Wait</span>
-            <strong>${station.waitLabel}</strong>
+            <strong>${escapeHtml(station.waitLabel)}</strong>
           </div>
         </div>
         <p class="tiny-note muted" style="margin-top: 12px;">
-          Last updated: ${state.meta.lastUpdated || "--"} &bull; ${isDemo ? "Demo data (not live)" : "Live sensor data"}
+          Source: ${isDemo ? "Demo Snapshot (Awaiting ESP32)" : "Live ESP32 Sensor Feed"} &bull; Updated: ${escapeHtml(state.meta.lastUpdated || "--")}
         </p>
         <button class="btn btn-primary btn-sm" id="selectStationDashboardBtn" style="margin-top: 8px;">
           Open Station on Dashboard
@@ -434,26 +626,23 @@
       switchSection("dashboard");
     });
 
-    // Nearby stations list
-    const listEl = document.getElementById("stationList");
-    document.getElementById("nearbyCountBadge").textContent = `${state.stations.length} ${isDemo ? "Demo " : ""}Stations`;
+    // Strictly 1 station shown after search (ESP32 model station)
+    countBadge.textContent = "1 ESP32 Station";
     listEl.innerHTML = "";
 
-    state.stations.forEach((s) => {
-      const item = document.createElement("div");
-      item.className = `station-list-item ${s.id === station.id ? "selected" : ""}`;
-      item.innerHTML = `
-        <div>
-          <strong>${s.name}</strong>
-          <div class="queue-sub">${s.queueCount} in queue &bull; ${s.waitLabel}</div>
-        </div>
-        <span class="badge ${s.availableBays > 0 ? "badge-available" : "badge-occupied"}">
-          ${s.availableBays}/${s.totalBays} Free
-        </span>
-      `;
-      item.addEventListener("click", () => selectStation(s.id));
-      listEl.appendChild(item);
-    });
+    const item = document.createElement("div");
+    item.className = "station-list-item selected";
+    item.innerHTML = `
+      <div>
+        <strong>${escapeHtml(station.name)}</strong>
+        <div class="queue-sub">ESP32 Model &bull; ${station.queueCount} in queue &bull; ${escapeHtml(station.waitLabel)}</div>
+      </div>
+      <span class="badge ${station.availableBays > 0 ? "badge-available" : "badge-occupied"}">
+        ${station.availableBays}/${station.totalBays} Free
+      </span>
+    `;
+    item.addEventListener("click", () => selectStation(station.id));
+    listEl.appendChild(item);
 
     renderFallbackMap();
   }
@@ -467,47 +656,111 @@
     }
   }
 
+  function truncateMapLabel(text, maxLen = 18) {
+    const clean = String(text || "").trim();
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+  }
+
   function renderFallbackMap() {
     const mapDiv = document.getElementById("fallbackMap");
     const svgNS = "http://www.w3.org/2000/svg";
 
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("viewBox", "0 0 540 320");
-    svg.setAttribute("aria-label", "Demo nearby EV charging stations map");
+    svg.setAttribute("aria-label", "EV charging station search map");
 
-    const userLabel =
-      state.location.status === "granted" ? "Your Location (Active)" : "Your Location (Demo)";
-
+    // Base road grid
     svg.innerHTML = `
       <rect width="540" height="320" fill="#eef6f0" />
       <path d="M0 95 H540 M0 220 H540 M150 0 V320 M360 0 V320" stroke="#ffffff" stroke-width="14" />
       <path d="M40 30 L500 290" stroke="#ffffff" stroke-width="10" stroke-dasharray="10 6" />
       <rect x="20" y="20" width="110" height="50" rx="8" fill="#d9ecdf" />
-      <rect x="195" y="130" width="140" height="60" rx="10" fill="#d9ecdf" />
-      <text x="265" y="150" text-anchor="middle" fill="#4f6f5b" font-size="11" font-weight="600">Demo Map Area</text>
-      <circle cx="265" cy="170" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="3" />
-      <text x="265" y="192" text-anchor="middle" fill="#1e40af" font-size="10.5" font-weight="700">${userLabel}</text>
+      <rect x="195" y="125" width="150" height="60" rx="10" fill="#d9ecdf" />
     `;
 
-    state.stations.forEach((s) => {
-      const isSelected = s.id === state.selectedStationId;
-      const color = s.availableBays > 0 ? "#10b981" : "#f59e0b";
-      const shortName = s.name.replace("VoltQueue ", "");
+    const visibleStations = getSearchedStations();
 
-      const g = document.createElementNS(svgNS, "g");
-      g.setAttribute("class", "map-pin");
-      g.innerHTML = `
-        <circle cx="${s.mapX}" cy="${s.mapY}" r="${isSelected ? 18 : 14}" fill="${color}" fill-opacity="0.22" />
-        <circle cx="${s.mapX}" cy="${s.mapY}" r="${isSelected ? 11 : 9}" fill="${color}" stroke="#ffffff" stroke-width="2.5" />
-        <text x="${s.mapX}" y="${s.mapY + 4}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">${s.availableBays}</text>
-        <rect x="${s.mapX - 66}" y="${s.mapY - 34}" width="132" height="20" rx="6" fill="#ffffff" stroke="${isSelected ? "#059669" : "#cfe3d5"}" />
-        <text x="${s.mapX}" y="${s.mapY - 20}" text-anchor="middle" fill="#14261c" font-size="10" font-weight="700">
-          ${shortName}
+    if (!state.search.hasSearched || visibleStations.length === 0) {
+      const userLabel =
+        state.location.status === "granted" ? "Your Location (Active)" : "Your Location";
+      const idleGroup = document.createElementNS(svgNS, "g");
+      idleGroup.innerHTML = `
+        <circle cx="270" cy="160" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="3" />
+        <text x="270" y="182" text-anchor="middle" fill="#1e40af" font-size="11" font-weight="700">${userLabel}</text>
+        <rect x="120" y="255" width="300" height="32" rx="8" fill="#ffffff" stroke="#cfe3d5" />
+        <text x="270" y="275" text-anchor="middle" fill="#4f6f5b" font-size="11" font-weight="600">
+          Search Nearby or Journey Start &amp; End to show station
         </text>
       `;
-      g.addEventListener("click", () => selectStation(s.id));
-      svg.appendChild(g);
-    });
+      svg.appendChild(idleGroup);
+      mapDiv.innerHTML = "";
+      mapDiv.appendChild(svg);
+      return;
+    }
+
+    const station = visibleStations[0];
+    const stnX = station.mapX || 270;
+    const stnY = station.mapY || 155;
+
+    if (state.search.mode === "journey") {
+      const startX = 85;
+      const startY = 245;
+      const endX = 455;
+      const endY = 75;
+      const startLabel = escapeHtml(truncateMapLabel(state.search.start));
+      const endLabel = escapeHtml(truncateMapLabel(state.search.end));
+
+      const routeLayer = document.createElementNS(svgNS, "g");
+      routeLayer.innerHTML = `
+        <path d="M ${startX} ${startY} L ${stnX} ${stnY} L ${endX} ${endY}" fill="none" stroke="#2563eb" stroke-width="4" stroke-dasharray="8 5" />
+        <circle cx="${startX}" cy="${startY}" r="9" fill="#2563eb" stroke="#ffffff" stroke-width="2.5" />
+        <text x="${startX}" y="${startY + 4}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">A</text>
+        <rect x="${startX - 58}" y="${startY + 14}" width="116" height="20" rx="6" fill="#ffffff" stroke="#bfdbfe" />
+        <text x="${startX}" y="${startY + 28}" text-anchor="middle" fill="#1e40af" font-size="10" font-weight="700">Start: ${startLabel}</text>
+
+        <circle cx="${endX}" cy="${endY}" r="9" fill="#dc2626" stroke="#ffffff" stroke-width="2.5" />
+        <text x="${endX}" y="${endY + 4}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">B</text>
+        <rect x="${endX - 58}" y="${endY - 34}" width="116" height="20" rx="6" fill="#ffffff" stroke="#fecaca" />
+        <text x="${endX}" y="${endY - 20}" text-anchor="middle" fill="#991b1b" font-size="10" font-weight="700">End: ${endLabel}</text>
+      `;
+      svg.appendChild(routeLayer);
+    } else {
+      const userX = 135;
+      const userY = 195;
+      const userLabel = state.search.nearbyQuery
+        ? escapeHtml(truncateMapLabel(state.search.nearbyQuery))
+        : state.location.status === "granted"
+          ? "Your Location"
+          : "Current Area";
+
+      const nearbyLayer = document.createElementNS(svgNS, "g");
+      nearbyLayer.innerHTML = `
+        <circle cx="${userX}" cy="${userY}" r="75" fill="#2563eb" fill-opacity="0.06" stroke="#93c5fd" stroke-dasharray="5 5" />
+        <line x1="${userX}" y1="${userY}" x2="${stnX}" y2="${stnY}" stroke="#2563eb" stroke-width="2.5" stroke-dasharray="5 5" />
+        <circle cx="${userX}" cy="${userY}" r="8" fill="#2563eb" stroke="#ffffff" stroke-width="3" />
+        <rect x="${userX - 54}" y="${userY + 13}" width="108" height="20" rx="6" fill="#ffffff" stroke="#bfdbfe" />
+        <text x="${userX}" y="${userY + 27}" text-anchor="middle" fill="#1e40af" font-size="10" font-weight="700">${userLabel}</text>
+      `;
+      svg.appendChild(nearbyLayer);
+    }
+
+    // Render ONLY the 1 ESP32 model station pin
+    const color = station.availableBays > 0 ? "#10b981" : "#f59e0b";
+    const shortName = escapeHtml(station.name.replace("VoltQueue ", ""));
+
+    const g = document.createElementNS(svgNS, "g");
+    g.setAttribute("class", "map-pin");
+    g.innerHTML = `
+      <circle cx="${stnX}" cy="${stnY}" r="18" fill="${color}" fill-opacity="0.24" />
+      <circle cx="${stnX}" cy="${stnY}" r="12" fill="${color}" stroke="#ffffff" stroke-width="2.5" />
+      <text x="${stnX}" y="${stnY + 4}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">${station.availableBays}</text>
+      <rect x="${stnX - 76}" y="${stnY - 38}" width="152" height="22" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.5" />
+      <text x="${stnX}" y="${stnY - 23}" text-anchor="middle" fill="#14261c" font-size="10.5" font-weight="700">
+        ${shortName}
+      </text>
+    `;
+    g.addEventListener("click", () => selectStation(station.id));
+    svg.appendChild(g);
 
     mapDiv.innerHTML = "";
     mapDiv.appendChild(svg);
@@ -567,19 +820,22 @@
     document.getElementById("exploreGuestBtn").addEventListener("click", () => {
       saveUser(null);
       setGuestMode(true);
-      switchSection("dashboard");
+      resetStationSearch();
+      switchSection("stations");
       renderProfileSection();
       showToast("Exploring VoltQueue as Guest");
     });
 
     document.getElementById("guestToLoginBtn").addEventListener("click", () => {
       setGuestMode(false);
+      resetStationSearch();
       switchSection("auth");
     });
 
     document.getElementById("logoutBtn").addEventListener("click", () => {
       saveUser(null);
       setGuestMode(false);
+      resetStationSearch();
       switchSection("auth");
       renderProfileSection();
       showToast("Logged out");
@@ -618,7 +874,8 @@
     try {
       const res = await window.EVApi.login(email, password);
       saveUser(res.user);
-      switchSection("dashboard");
+      resetStationSearch();
+      switchSection("stations");
       renderProfileSection();
       showToast(`Welcome back, ${res.user.name}!`);
     } catch (err) {
@@ -629,7 +886,8 @@
           vehicle: "EV Vehicle",
           connector: "CCS2 (DC Fast)"
         });
-        switchSection("dashboard");
+        resetStationSearch();
+        switchSection("stations");
         renderProfileSection();
         showToast("Signed in (Offline Demo Mode)");
       } else {
@@ -681,13 +939,15 @@
     try {
       const res = await window.EVApi.signup({ name, email, vehicle, password });
       saveUser(res.user);
-      switchSection("dashboard");
+      resetStationSearch();
+      switchSection("stations");
       renderProfileSection();
       showToast(`Welcome to VoltQueue, ${res.user.name}!`);
     } catch (err) {
       if (err.message.includes("Failed to fetch")) {
         saveUser({ name, email, vehicle, connector: "CCS2 (DC Fast)" });
-        switchSection("dashboard");
+        resetStationSearch();
+        switchSection("stations");
         renderProfileSection();
         showToast("Account created (Offline Demo Mode)");
       } else {
@@ -751,7 +1011,7 @@
         dataBadge.textContent = "Demo Mode";
         dataBadge.className = "badge badge-sample";
         sensorStatus.textContent =
-          "Currently displaying demo data. Firebase is not configured yet (planned flow: NodeMCU sensors → Firebase → VoltQueue).";
+          "Currently displaying demo data. Firebase is not configured yet (planned flow: ESP32 sensors → Firebase / API → VoltQueue).";
       }
 
       document.getElementById("profileLocationStatus").textContent = state.location.message;
