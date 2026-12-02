@@ -1,0 +1,3 @@
+Flask>=3.0.0
+# Uncomment the line below when you are ready to connect PostgreSQL:
+# psycopg2-binary>=2.9.9
