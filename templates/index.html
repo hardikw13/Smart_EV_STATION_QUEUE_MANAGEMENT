@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VoltQueue — EV Smart Charging</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
@@ -339,25 +340,25 @@
           </article>
         </div>
 
-        <!-- Right: Map / Demo Fallback Map -->
+        <!-- Right: Leaflet + OpenStreetMap -->
         <article class="card map-card">
           <div class="card-header">
             <h3>Station Map</h3>
-            <span class="badge badge-sample" id="mapStatusBadge">ESP32 Model Map</span>
+            <span class="badge badge-available" id="mapStatusBadge">OpenStreetMap &bull; Live</span>
           </div>
           <div class="card-body">
-            <div class="map-fallback-alert" id="mapConfigNotice">
-              <strong>Model Map View:</strong> Showing interactive map for our 1 ESP32 prototype station (Bay 1 &amp; Bay 2). Live ESP32 updates sync via <code>/api/iot/sensor</code> or Firebase.
+            <div class="map-fallback-alert hidden" id="mapConfigNotice">
+              <strong>Offline Map Fallback:</strong> Leaflet / OpenStreetMap tiles could not be loaded. Check your internet connection.
             </div>
 
             <div class="map-container" id="fallbackMap">
-              <!-- Interactive SVG Map rendered by app.js -->
+              <!-- Interactive Leaflet + OpenStreetMap rendered by app.js -->
             </div>
 
             <div class="map-legend">
               <span><i class="legend-dot green"></i> Bay Available</span>
               <span><i class="legend-dot amber"></i> All Bays Occupied</span>
-              <span><i class="legend-dot user"></i> Your Location / Start</span>
+              <span><i class="legend-dot user"></i> Your Live Location / Start</span>
               <span><i class="legend-dot end"></i> Journey End</span>
             </div>
           </div>
@@ -476,7 +477,8 @@
     </div>
   </footer>
 
-  <!-- Scripts: sample data, queue wait-time calculator, Firebase data service, Flask API client, and UI controller -->
+  <!-- Scripts: Leaflet.js, sample data, queue wait-time calculator, Firebase data service, Flask API client, and UI controller -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="/static/js/sample_data.js"></script>
   <script src="/static/js/queue_model.js"></script>
   <script src="/static/js/api.js"></script>

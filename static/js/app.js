@@ -19,6 +19,9 @@
   const STORAGE_USER_KEY = "voltqueue_demo_user";
   const STORAGE_GUEST_KEY = "voltqueue_guest_mode";
 
+  let leafletMap = null;
+  let leafletLayerGroup = null;
+
   const state = {
     meta: {
       dataSource: "demo",
@@ -43,7 +46,10 @@
       mode: null, // "nearby" | "journey"
       nearbyQuery: "",
       start: "",
-      end: ""
+      end: "",
+      nearbyCoords: null,
+      startCoords: null,
+      endCoords: null
     }
   };
 
@@ -196,8 +202,14 @@
     updateHeaderVisibility();
 
     // Ask for browser location permission when the user opens Nearby Stations
-    if (sectionName === "stations" && state.location.status === "idle") {
-      requestUserLocation();
+    if (sectionName === "stations") {
+      renderFallbackMap();
+      if (state.location.status === "idle") {
+        requestUserLocation();
+      }
+      setTimeout(() => {
+        if (leafletMap) leafletMap.invalidateSize();
+      }, 100);
     }
   }
 
@@ -338,26 +350,42 @@
       showToast("ESP32 station status refreshed");
     });
 
-    document.getElementById("searchNearbyBtn").addEventListener("click", () => {
+    document.getElementById("searchNearbyBtn").addEventListener("click", async () => {
       const nearbyInput = document.getElementById("nearbyLocationInput");
       const query = nearbyInput.value.trim();
       clearSearchError();
-
-      if (!query && state.location.status === "idle") {
-        requestUserLocation(false);
-      }
 
       const modelStation = getModelStation();
       if (modelStation) {
         state.selectedStationId = modelStation.id;
       }
 
+      const btn = document.getElementById("searchNearbyBtn");
+      btn.disabled = true;
+      btn.textContent = "Searching...";
+
+      if (!query && !state.location.coords) {
+        await requestUserLocation(false);
+      }
+
+      let nearbyCoords = state.location.coords || getBaseCenterCoords(modelStation);
+      if (query) {
+        const geocoded = await geocodePlace(query);
+        if (geocoded) nearbyCoords = geocoded;
+      }
+
+      btn.disabled = false;
+      btn.textContent = "Search Nearby Station";
+
       state.search = {
         hasSearched: true,
         mode: "nearby",
         nearbyQuery: query,
         start: "",
-        end: ""
+        end: "",
+        nearbyCoords,
+        startCoords: null,
+        endCoords: null
       };
 
       renderStationsSection();
@@ -365,7 +393,7 @@
       showToast("Found 1 ESP32 model station nearby");
     });
 
-    document.getElementById("journeySearchForm").addEventListener("submit", (e) => {
+    document.getElementById("journeySearchForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const startInput = document.getElementById("journeyStartInput");
       const endInput = document.getElementById("journeyEndInput");
@@ -385,12 +413,32 @@
         state.selectedStationId = modelStation.id;
       }
 
+      const btn = document.getElementById("searchJourneyBtn");
+      btn.disabled = true;
+      btn.textContent = "Searching...";
+
+      const base = state.location.coords || getBaseCenterCoords(modelStation);
+      const isStartMyLoc = /^my (current )?location/i.test(start);
+      const [geoStart, geoEnd] = await Promise.all([
+        isStartMyLoc && state.location.coords ? Promise.resolve(state.location.coords) : geocodePlace(start),
+        geocodePlace(end)
+      ]);
+
+      const startCoords = geoStart || { lat: base.lat - 0.015, lng: base.lng - 0.018 };
+      const endCoords = geoEnd || { lat: base.lat + 0.018, lng: base.lng + 0.022 };
+
+      btn.disabled = false;
+      btn.textContent = "Search Along Journey";
+
       state.search = {
         hasSearched: true,
         mode: "journey",
         nearbyQuery: "",
         start,
-        end
+        end,
+        nearbyCoords: null,
+        startCoords,
+        endCoords
       };
 
       renderStationsSection();
@@ -420,7 +468,10 @@
       mode: null,
       nearbyQuery: "",
       start: "",
-      end: ""
+      end: "",
+      nearbyCoords: null,
+      startCoords: null,
+      endCoords: null
     };
     const nearbyInput = document.getElementById("nearbyLocationInput");
     const startInput = document.getElementById("journeyStartInput");
@@ -446,7 +497,34 @@
     errBox.classList.add("hidden");
   }
 
-  function requestUserLocation(showFeedback = false) {
+  function getPositionOnce(options) {
+    return new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, options);
+    });
+  }
+
+  async function fetchApproxIpLocation() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch("https://ipwho.is/", { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && data.success && typeof data.latitude === "number" && typeof data.longitude === "number") {
+        return {
+          lat: Number(data.latitude.toFixed(5)),
+          lng: Number(data.longitude.toFixed(5)),
+          city: data.city || ""
+        };
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  async function requestUserLocation(showFeedback = false) {
     if (!("geolocation" in navigator)) {
       state.location = {
         status: "unsupported",
@@ -455,47 +533,118 @@
       };
       renderLocationStatus();
       renderProfileSection();
-      return;
+      return null;
+    }
+
+    if (!window.isSecureContext) {
+      state.location = {
+        status: "denied",
+        coords: null,
+        message: "Live GPS requires http://127.0.0.1, http://localhost, or HTTPS. Open the app on localhost/127.0.0.1 for live location."
+      };
+      renderLocationStatus();
+      renderProfileSection();
+      if (showFeedback) showToast("Open on localhost or HTTPS for live GPS");
+      return null;
     }
 
     state.location = {
       status: "requesting",
       coords: state.location.coords,
-      message: "Requesting browser location permission..."
+      message: "Requesting browser live location..."
     };
     renderLocationStatus();
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const lat = position.coords.latitude.toFixed(4);
-        const lng = position.coords.longitude.toFixed(4);
-        state.location = {
-          status: "granted",
-          coords: { lat, lng },
-          message: `Location active (${lat}, ${lng}). Ready to show our ESP32 model station.`
-        };
-        const startInput = document.getElementById("journeyStartInput");
-        if (startInput && startInput.value === "My Current Location") {
-          startInput.value = `My Location (${lat}, ${lng})`;
+    let position = null;
+    let geoError = null;
+
+    try {
+      position = await getPositionOnce({
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 30000
+      });
+    } catch (err1) {
+      geoError = err1;
+      // Retry once with lower accuracy (Wi-Fi/network) if not explicitly denied
+      if (!err1 || err1.code !== 1) {
+        try {
+          position = await getPositionOnce({
+            enableHighAccuracy: false,
+            timeout: 10000,
+            maximumAge: 60000
+          });
+          geoError = null;
+        } catch (err2) {
+          geoError = err2;
         }
-        renderLocationStatus();
-        renderFallbackMap();
-        renderProfileSection();
-        if (showFeedback) showToast("Location permission granted");
-      },
-      () => {
-        state.location = {
-          status: "denied",
-          coords: null,
-          message: "Location permission was denied or unavailable. You can search by area or Journey Start & End."
-        };
-        renderLocationStatus();
-        renderFallbackMap();
-        renderProfileSection();
-        if (showFeedback) showToast("Location unavailable — search manually or by journey");
-      },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-    );
+      }
+    }
+
+    if (position) {
+      const lat = Number(position.coords.latitude.toFixed(5));
+      const lng = Number(position.coords.longitude.toFixed(5));
+      const accuracy = Math.round(position.coords.accuracy || 0);
+      const coords = { lat, lng, accuracy };
+      state.location = {
+        status: "granted",
+        coords,
+        message: `Live GPS active (${lat.toFixed(4)}, ${lng.toFixed(4)}). Map centered on your location.`
+      };
+      const startInput = document.getElementById("journeyStartInput");
+      if (startInput && startInput.value === "My Current Location") {
+        startInput.value = `My Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      }
+      if (state.search.hasSearched && state.search.mode === "nearby" && !state.search.nearbyQuery) {
+        state.search.nearbyCoords = coords;
+      }
+      renderLocationStatus();
+      renderFallbackMap();
+      renderProfileSection();
+      if (showFeedback) showToast("Live location updated");
+      return coords;
+    }
+
+    // Fallback to approximate IP location if browser GPS failed/timed out
+    const ipLoc = await fetchApproxIpLocation();
+    if (ipLoc) {
+      const coords = { lat: ipLoc.lat, lng: ipLoc.lng, accuracy: 2000 };
+      const reason =
+        geoError && geoError.code === 1
+          ? "Browser GPS permission denied"
+          : "Browser GPS unavailable";
+      state.location = {
+        status: "granted",
+        coords,
+        message: `${reason} — using approximate location${ipLoc.city ? ` (${ipLoc.city})` : ""} (${ipLoc.lat.toFixed(4)}, ${ipLoc.lng.toFixed(4)}). Allow GPS in browser site settings for exact location.`
+      };
+      if (state.search.hasSearched && state.search.mode === "nearby" && !state.search.nearbyQuery) {
+        state.search.nearbyCoords = coords;
+      }
+      renderLocationStatus();
+      renderFallbackMap();
+      renderProfileSection();
+      if (showFeedback) showToast("Using approximate location (enable browser GPS for exact)");
+      return coords;
+    }
+
+    let errMsg = "Location unavailable. Allow location permission in browser settings or search manually.";
+    if (geoError && geoError.code === 1) {
+      errMsg = "Location permission denied. Click the lock/site-info icon in your browser address bar to allow Location.";
+    } else if (geoError && geoError.code === 3) {
+      errMsg = "Location request timed out. Check Windows/device Location settings or search manually.";
+    }
+
+    state.location = {
+      status: "denied",
+      coords: null,
+      message: errMsg
+    };
+    renderLocationStatus();
+    renderFallbackMap();
+    renderProfileSection();
+    if (showFeedback) showToast("Location unavailable — check browser permission");
+    return null;
   }
 
   function renderLocationStatus() {
@@ -511,7 +660,7 @@
         const areaText = state.search.nearbyQuery
           ? `near "${state.search.nearbyQuery}"`
           : state.location.coords
-            ? `near your location (${state.location.coords.lat}, ${state.location.coords.lng})`
+            ? `near your location (${Number(state.location.coords.lat).toFixed(4)}, ${Number(state.location.coords.lng).toFixed(4)})`
             : "nearby";
         text.textContent = `Showing 1 ESP32 model station ${areaText}.`;
       }
@@ -546,8 +695,13 @@
 
     const mapNotice = document.getElementById("mapConfigNotice");
     const mapBadge = document.getElementById("mapStatusBadge");
-    mapNotice.classList.toggle("hidden", !isGlobalDemo && state.meta.iotConnected);
-    mapBadge.textContent = state.meta.iotConnected ? "ESP32 Live Map" : "ESP32 Model Map";
+    const leafletReady = typeof window.L !== "undefined";
+    mapNotice.classList.toggle("hidden", leafletReady);
+    mapBadge.textContent = leafletReady
+      ? state.meta.iotConnected
+        ? "OpenStreetMap • ESP32 Live"
+        : "OpenStreetMap • Leaflet"
+      : "Offline Map Fallback";
 
     const detailCard = document.getElementById("selectedStationCard");
     const listEl = document.getElementById("stationList");
@@ -661,11 +815,191 @@
     return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
   }
 
+  function getBaseCenterCoords(station) {
+    if (station && typeof station.lat === "number" && typeof station.lng === "number") {
+      return { lat: station.lat, lng: station.lng };
+    }
+    return { lat: 28.6139, lng: 77.2090 };
+  }
+
+  async function geocodePlace(query) {
+    const clean = String(query || "").trim();
+    if (!clean) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(clean)}`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const items = await res.json();
+      if (Array.isArray(items) && items.length > 0) {
+        return {
+          lat: Number(items[0].lat),
+          lng: Number(items[0].lon)
+        };
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  function createPinIcon(bgColor, text, borderColor = "#ffffff") {
+    return window.L.divIcon({
+      className: "vq-leaflet-pin",
+      html: `<div style="width:28px;height:28px;border-radius:50%;background:${bgColor};color:#fff;border:2.5px solid ${borderColor};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;box-shadow:0 2px 8px rgba(0,0,0,0.28);">${escapeHtml(text)}</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+      popupAnchor: [0, -14]
+    });
+  }
+
+  function ensureLeafletMap() {
+    const mapDiv = document.getElementById("fallbackMap");
+    const stationsSec = document.getElementById("section-stations");
+    if (!mapDiv || typeof window.L === "undefined") return false;
+    if (stationsSec && !stationsSec.classList.contains("active")) return false;
+
+    if (!leafletMap) {
+      mapDiv.innerHTML = "";
+      const base = state.location.coords || getBaseCenterCoords(getModelStation());
+      leafletMap = window.L.map(mapDiv).setView([base.lat, base.lng], 13);
+      window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors",
+        maxZoom: 19
+      }).addTo(leafletMap);
+      leafletLayerGroup = window.L.layerGroup().addTo(leafletMap);
+    }
+    return true;
+  }
+
   function renderFallbackMap() {
+    if (ensureLeafletMap()) {
+      renderLeafletMap();
+      return;
+    }
+    renderSvgFallbackMap();
+  }
+
+  function renderLeafletMap() {
+    const L = window.L;
+    leafletLayerGroup.clearLayers();
+
+    const visibleStations = getSearchedStations();
+    const userCoords = state.location.coords;
+
+    if (!state.search.hasSearched || visibleStations.length === 0) {
+      const center = userCoords || getBaseCenterCoords(getModelStation());
+      if (userCoords) {
+        L.marker([userCoords.lat, userCoords.lng], {
+          icon: createPinIcon("#2563eb", "●")
+        })
+          .bindPopup("<strong>Your Live Location</strong><br/>Search Nearby or Journey Start &amp; End above.")
+          .addTo(leafletLayerGroup)
+          .openPopup();
+      }
+      leafletMap.setView([center.lat, center.lng], 14);
+      setTimeout(() => leafletMap.invalidateSize(), 60);
+      return;
+    }
+
+    const station = visibleStations[0];
+    const color = station.availableBays > 0 ? "#10b981" : "#f59e0b";
+    const bounds = [];
+    let stationCoords;
+
+    if (state.search.mode === "journey" && state.search.startCoords && state.search.endCoords) {
+      const sPt = state.search.startCoords;
+      const ePt = state.search.endCoords;
+      stationCoords = {
+        lat: (sPt.lat + ePt.lat) / 2,
+        lng: (sPt.lng + ePt.lng) / 2
+      };
+
+      L.polyline(
+        [
+          [sPt.lat, sPt.lng],
+          [stationCoords.lat, stationCoords.lng],
+          [ePt.lat, ePt.lng]
+        ],
+        { color: "#2563eb", weight: 4, dashArray: "8 6", opacity: 0.85 }
+      ).addTo(leafletLayerGroup);
+
+      L.marker([sPt.lat, sPt.lng], { icon: createPinIcon("#2563eb", "A") })
+        .bindPopup(`<strong>Start:</strong> ${escapeHtml(state.search.start)}`)
+        .addTo(leafletLayerGroup);
+
+      L.marker([ePt.lat, ePt.lng], { icon: createPinIcon("#dc2626", "B") })
+        .bindPopup(`<strong>End:</strong> ${escapeHtml(state.search.end)}`)
+        .addTo(leafletLayerGroup);
+
+      bounds.push([sPt.lat, sPt.lng], [ePt.lat, ePt.lng]);
+    } else {
+      const origin = state.search.nearbyCoords || userCoords || getBaseCenterCoords(station);
+      stationCoords = {
+        lat: origin.lat + 0.006,
+        lng: origin.lng + 0.008
+      };
+
+      const originLabel = state.search.nearbyQuery
+        ? escapeHtml(state.search.nearbyQuery)
+        : userCoords
+          ? "Your Live Location"
+          : "Search Area";
+
+      L.polyline(
+        [
+          [origin.lat, origin.lng],
+          [stationCoords.lat, stationCoords.lng]
+        ],
+        { color: "#2563eb", weight: 3, dashArray: "6 6", opacity: 0.85 }
+      ).addTo(leafletLayerGroup);
+
+      L.marker([origin.lat, origin.lng], { icon: createPinIcon("#2563eb", "●") })
+        .bindPopup(`<strong>${originLabel}</strong>`)
+        .addTo(leafletLayerGroup);
+
+      bounds.push([origin.lat, origin.lng]);
+    }
+
+    bounds.push([stationCoords.lat, stationCoords.lng]);
+
+    const popupHtml = `
+      <div style="min-width:170px;">
+        <strong>${escapeHtml(station.name)}</strong><br/>
+        <span style="color:#059669;font-weight:700;">${station.availableBays} / ${station.totalBays} Bays Free</span><br/>
+        Queue: ${station.queueCount} &bull; Wait: ${escapeHtml(station.waitLabel)}<br/>
+        <small style="color:#5a6f63;">ESP32 Model Station</small>
+      </div>
+    `;
+
+    const stnMarker = L.marker([stationCoords.lat, stationCoords.lng], {
+      icon: createPinIcon(color, String(station.availableBays))
+    })
+      .bindPopup(popupHtml)
+      .addTo(leafletLayerGroup);
+
+    stnMarker.on("click", () => {
+      state.selectedStationId = station.id;
+    });
+    stnMarker.openPopup();
+
+    if (bounds.length >= 2) {
+      leafletMap.fitBounds(bounds, { padding: [45, 45], maxZoom: 15 });
+    } else {
+      leafletMap.setView([stationCoords.lat, stationCoords.lng], 14);
+    }
+    setTimeout(() => leafletMap.invalidateSize(), 60);
+  }
+
+  function renderSvgFallbackMap() {
     const mapDiv = document.getElementById("fallbackMap");
     const svgNS = "http://www.w3.org/2000/svg";
 
     const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "fallback-svg");
     svg.setAttribute("viewBox", "0 0 540 320");
     svg.setAttribute("aria-label", "EV charging station search map");
 

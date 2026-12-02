@@ -19,6 +19,8 @@ INITIAL_STATIONS = [
         "isDemo": True,
         "isModelStation": True,
         "deviceType": "ESP32",
+        "lat": 28.6139,
+        "lng": 77.2090,
         "mapX": 270,
         "mapY": 155,
         "arrivalRate": 3.0,
