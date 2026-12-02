@@ -1,20 +1,14 @@
 /**
  * queue_model.js
  * ---------------------------------------------------------
- * M/M/4 Queueing Model Calculator (c = 4 charging bays).
+ * Queue waiting-time calculation module for VoltQueue (2 Charging Bays).
  *
- * Uses the standard Erlang-C multi-server queueing formulas:
- *   - lambda (λ): arrival rate (vehicles per hour)
- *   - mu (μ):     service rate per charging bay (vehicles per hour)
- *   - c = 4:      number of charging bays (servers)
- *   - rho (ρ):    utilization factor = λ / (c * μ)
- *
- * Kept in its own file so the queueing logic can be updated
- * independently of the UI.
+ * Kept separate from UI display code so it can be updated or replaced
+ * using our actual queueing model calibrated with NodeMCU sensor data.
  */
 
 window.QueueModel = (function () {
-  const SERVERS = 4; // 4 charging bays
+  const SERVERS = 2; // Physical prototype currently has 2 charging bays
 
   function factorial(n) {
     let result = 1;
@@ -25,66 +19,66 @@ window.QueueModel = (function () {
   }
 
   /**
-   * Calculate M/M/4 metrics.
-   * @param {number} arrivalRate - vehicles per hour (lambda)
-   * @param {number} serviceRate - vehicles per hour per bay (mu)
-   * @param {number} observedQueueCount - current vehicles waiting (optional adjustment)
+   * Estimate waiting time in simple customer-friendly minutes.
+   *
+   * @param {Object} params
+   * @param {number} params.availableBays - Currently available bays (0..2)
+   * @param {number} params.queueCount    - Sensor-detected vehicles waiting
+   * @param {number} [params.arrivalRate] - Vehicles arriving per hour
+   * @param {number} [params.serviceRate] - Vehicles served per bay per hour
+   * @returns {{ servers: number, waitMinutes: number, waitLabel: string }}
    */
-  function calculateMM4(arrivalRate, serviceRate, observedQueueCount = 0) {
+  function estimateWaitTime({
+    availableBays = 0,
+    queueCount = 0,
+    arrivalRate = 3.0,
+    serviceRate = 2.0
+  } = {}) {
     const c = SERVERS;
-    const lambda = Math.max(0.01, Number(arrivalRate) || 0.01);
+    const avail = Math.max(0, Number(availableBays) || 0);
+    const queued = Math.max(0, Number(queueCount) || 0);
+    const lam = Math.max(0.01, Number(arrivalRate) || 0.01);
     const mu = Math.max(0.01, Number(serviceRate) || 0.01);
-    const a = lambda / mu; // offered traffic (Erlangs)
-    const rho = lambda / (c * mu); // server utilization
 
-    // If system is saturated (rho >= 1), Erlang-C steady-state queue grows unbounded
-    if (rho >= 1) {
-      const fallbackWaitMin = Math.round(((observedQueueCount + 1) / (c * mu)) * 60);
+    if (avail > 0 && queued === 0) {
       return {
         servers: c,
-        arrivalRate: lambda,
-        serviceRate: mu,
-        utilization: Number(rho.toFixed(2)),
-        isStable: false,
-        probWait: 100,
-        lq: observedQueueCount,
-        wqMinutes: Math.max(15, fallbackWaitMin),
-        totalTimeMinutes: Math.max(15, fallbackWaitMin) + Math.round(60 / mu)
+        waitMinutes: 0,
+        waitLabel: "No wait"
       };
     }
 
-    // Step 1: Compute P0 (probability that 0 vehicles are in the system)
-    let sumTerms = 0;
-    for (let n = 0; n < c; n++) {
-      sumTerms += Math.pow(a, n) / factorial(n);
+    const trafficIntensity = lam / mu;
+    const rho = lam / (c * mu);
+    let modelWaitMin = 0;
+
+    if (rho >= 1) {
+      modelWaitMin = Math.round(((queued + 1) / (c * mu)) * 60);
+    } else {
+      let sumTerms = 0;
+      for (let n = 0; n < c; n++) {
+        sumTerms += Math.pow(trafficIntensity, n) / factorial(n);
+      }
+      const lastTerm = (Math.pow(trafficIntensity, c) / factorial(c)) * (1 / (1 - rho));
+      const p0 = 1 / (sumTerms + lastTerm);
+      const probWait = ((Math.pow(trafficIntensity, c) / factorial(c)) * (1 / (1 - rho))) * p0;
+      const lq = probWait * (rho / (1 - rho));
+      modelWaitMin = Math.round((lq / lam) * 60);
     }
-    const lastTerm = (Math.pow(a, c) / factorial(c)) * (1 / (1 - rho));
-    const p0 = 1 / (sumTerms + lastTerm);
 
-    // Step 2: Erlang-C probability that an arriving EV must wait (all 4 bays busy)
-    const probWait = ((Math.pow(a, c) / factorial(c)) * (1 / (1 - rho))) * p0;
-
-    // Step 3: Expected queue length (Lq) and expected waiting time in queue (Wq)
-    const lq = probWait * (rho / (1 - rho));
-    const wqHours = lq / lambda;
-    const wqMinutes = wqHours * 60;
-    const totalTimeMinutes = wqMinutes + 60 / mu;
+    const aheadCount = queued + (avail === 0 ? 1 : 0);
+    const queueBasedWaitMin = Math.round((aheadCount / (c * mu)) * 60);
+    const waitMinutes = Math.max(5, modelWaitMin, queueBasedWaitMin);
 
     return {
       servers: c,
-      arrivalRate: lambda,
-      serviceRate: mu,
-      utilization: Number(rho.toFixed(2)),
-      isStable: true,
-      probWait: Math.round(probWait * 100),
-      lq: Number(lq.toFixed(2)),
-      wqMinutes: Math.round(wqMinutes),
-      totalTimeMinutes: Math.round(totalTimeMinutes)
+      waitMinutes,
+      waitLabel: `Approx. ${waitMinutes} min`
     };
   }
 
   return {
     SERVERS,
-    calculateMM4
+    estimateWaitTime
   };
 })();

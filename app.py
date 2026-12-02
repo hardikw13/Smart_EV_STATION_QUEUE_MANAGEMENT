@@ -1,43 +1,37 @@
 """
 app.py
 ---------------------------------------------------------
-Main Python Flask server for the EV Smart Charging Queue
-Management System (User-Facing Web App).
+Main Python Flask server for the VoltQueue EV Charging Web App.
 
 Features:
   - Serves HTML/CSS/Vanilla JS frontend
-  - Provides station, bay, and queue state APIs
-  - Computes M/M/4 queueing metrics via queue_model.py
-  - Receives NodeMCU + IR sensor updates at POST /api/iot/sensor
+  - Provides 2-bay station state and sensor-detected queue count APIs
+  - Computes waiting-time estimates separately via queue_model.py
+  - Supports NodeMCU sensor updates at POST /api/iot/sensor
+    (planned production flow: NodeMCU -> Firebase -> Web App)
   - Supports simple demo Login/Sign Up/Profile APIs
-  - Falls back to sample_data.py when PostgreSQL is not configured
+  - Clearly marks data as DEMO until Firebase/live sensors are connected
 """
 
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request
 
-from database.db import (
-    check_db_status,
-    log_mm4_snapshot_if_connected,
-    log_sensor_event_if_connected,
-)
-from queue_model import calculate_mm4
+from queue_model import estimate_wait_time
 from sample_data import get_initial_stations, get_initial_users
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 
-# In-memory state initialized from sample_data.py
+# In-memory demo state initialized from sample_data.py
 STATIONS = get_initial_stations()
 USERS = get_initial_users()
 
 APP_META = {
-    "dataSource": "sample",
+    "dataSource": "demo",
+    "isDemo": True,
+    "firebaseConfigured": False,
     "iotConnected": False,
-    "dbConnected": check_db_status(),
     "lastUpdated": datetime.now().strftime("%I:%M:%S %p"),
 }
-
-TICKET_COUNTER = 400
 
 
 def find_station(station_id: str):
@@ -48,146 +42,106 @@ def public_user(user_dict: dict) -> dict:
     return {k: v for k, v in user_dict.items() if k != "password"}
 
 
+def enrich_station(station: dict) -> dict:
+    available_bays = sum(1 for b in station["bays"] if b["status"] == "Available")
+    occupied_bays = len(station["bays"]) - available_bays
+    queue_count = int(station.get("queueCount", 0))
+    wait_info = estimate_wait_time(
+        available_bays=available_bays,
+        queue_count=queue_count,
+        arrival_rate=station.get("arrivalRate", 3.0),
+        service_rate=station.get("serviceRate", 2.0),
+    )
+    return {
+        **station,
+        "availableBays": available_bays,
+        "occupiedBays": occupied_bays,
+        "totalBays": len(station["bays"]),
+        "waitMinutes": wait_info["waitMinutes"],
+        "waitLabel": wait_info["waitLabel"],
+    }
+
+
 # ==================== FRONTEND ROUTE ====================
 @app.route("/")
 def index():
     return render_template("index.html")
 
 
-# ==================== DASHBOARD & STATIONS API ====================
+# ==================== STATIONS & DASHBOARD API ====================
 @app.route("/api/state", methods=["GET"])
 def api_state():
-    APP_META["dbConnected"] = check_db_status()
-    return jsonify({"meta": APP_META, "stations": STATIONS})
+    return jsonify({
+        "meta": APP_META,
+        "stations": [enrich_station(s) for s in STATIONS],
+    })
 
 
 @app.route("/api/stations", methods=["GET"])
 def api_stations():
-    return jsonify({"stations": STATIONS})
+    return jsonify({"stations": [enrich_station(s) for s in STATIONS]})
 
 
-# ==================== QUEUE & M/M/4 MODEL API ====================
-@app.route("/api/queue/calculate", methods=["POST"])
-def api_queue_calculate():
-    data = request.get_json(silent=True) or {}
-    arrival_rate = data.get("arrival_rate", 6.0)
-    service_rate = data.get("service_rate", 2.0)
-    observed_queue = int(data.get("observed_queue_count", 0))
-
-    result = calculate_mm4(arrival_rate, service_rate, observed_queue)
-    return jsonify(result)
-
-
-@app.route("/api/queue/join", methods=["POST"])
-def api_queue_join():
-    global TICKET_COUNTER
-    data = request.get_json(silent=True) or {}
-    station_id = data.get("station_id", "stn-1")
-    vehicle = (data.get("vehicle") or "EV Hatchback").strip()
-    driver = (data.get("driver") or "Guest Driver").strip()
-
-    station = find_station(station_id)
-    if not station:
-        return jsonify({"error": "Station not found"}), 404
-
-    TICKET_COUNTER += 1
-    ticket = {
-        "ticketId": f"Q-{TICKET_COUNTER}",
-        "vehicle": vehicle,
-        "driver": driver,
-        "joinedAt": "Just now",
-        "isUser": True,
-    }
-    station["queue"].append(ticket)
-    APP_META["lastUpdated"] = datetime.now().strftime("%I:%M:%S %p")
-
-    mm4 = calculate_mm4(station["arrivalRate"], station["serviceRate"], len(station["queue"]))
-    log_mm4_snapshot_if_connected(station_id, len(station["queue"]), mm4)
-
-    return jsonify({"message": "Added to charging queue", "ticket": ticket, "mm4": mm4})
-
-
-@app.route("/api/queue/leave", methods=["POST"])
-def api_queue_leave():
-    data = request.get_json(silent=True) or {}
-    station_id = data.get("station_id", "stn-1")
-    ticket_id = data.get("ticket_id")
-
-    station = find_station(station_id)
-    if not station:
-        return jsonify({"error": "Station not found"}), 404
-
-    station["queue"] = [q for q in station["queue"] if q["ticketId"] != ticket_id]
-    APP_META["lastUpdated"] = datetime.now().strftime("%I:%M:%S %p")
-    return jsonify({"message": "Removed from queue"})
-
-
-# ==================== IOT SENSOR ENDPOINT (NodeMCU + IR) ====================
+# ==================== IOT SENSOR ENDPOINT (NodeMCU) ====================
 @app.route("/api/iot/sensor", methods=["POST"])
 def api_iot_sensor():
     """
-    Endpoint for NodeMCU (ESP8266) + IR sensors.
+    Optional local endpoint for testing NodeMCU + IR sensor payloads
+    before connecting Firebase.
 
     Expected JSON payload examples:
-      {"station_id": "stn-1", "bay_id": 2, "ir_detected": true, "device_id": "nodemcu-01"}
+      {"station_id": "stn-1", "bay_id": 1, "ir_detected": true, "queue_count": 2}
     or:
-      {"bay_id": 2, "event": "occupied"}  # "available" / "occupied"
+      {"bay_id": 2, "event": "available"}
     """
     data = request.get_json(silent=True) or {}
     station_id = data.get("station_id", "stn-1")
     bay_id = data.get("bay_id")
-    device_id = data.get("device_id", "nodemcu-01")
-
-    if bay_id is None:
-        return jsonify({"error": "bay_id is required (1 to 4)"}), 400
-
-    try:
-        bay_id = int(bay_id)
-    except ValueError:
-        return jsonify({"error": "bay_id must be an integer (1 to 4)"}), 400
 
     station = find_station(station_id)
     if not station:
         return jsonify({"error": f"Station '{station_id}' not found"}), 404
 
-    bay = next((b for b in station["bays"] if b["id"] == bay_id), None)
-    if not bay:
-        return jsonify({"error": f"Bay {bay_id} not found"}), 404
+    if bay_id is not None:
+        try:
+            bay_id = int(bay_id)
+        except ValueError:
+            return jsonify({"error": "bay_id must be 1 or 2"}), 400
 
-    if "ir_detected" in data:
-        occupied = bool(data["ir_detected"])
-    elif "event" in data:
-        event_str = str(data["event"]).strip().lower()
-        if event_str in ("occupied", "entry", "busy", "1", "true"):
-            occupied = True
-        elif event_str in ("available", "exit", "free", "0", "false"):
-            occupied = False
+        bay = next((b for b in station["bays"] if b["id"] == bay_id), None)
+        if not bay:
+            return jsonify({"error": f"Bay {bay_id} not found (prototype has 2 bays)"}), 404
+
+        if "ir_detected" in data:
+            occupied = bool(data["ir_detected"])
+        elif "event" in data:
+            event_str = str(data["event"]).strip().lower()
+            if event_str in ("occupied", "entry", "busy", "1", "true"):
+                occupied = True
+            elif event_str in ("available", "exit", "free", "0", "false"):
+                occupied = False
+            else:
+                return jsonify({"error": "Invalid event value. Use 'occupied' or 'available'."}), 400
         else:
-            return jsonify({"error": "Invalid event value. Use 'occupied' or 'available'."}), 400
-    else:
-        return jsonify({"error": "Provide 'ir_detected' (boolean) or 'event' ('occupied'/'available')"}), 400
+            return jsonify({"error": "Provide 'ir_detected' (boolean) or 'event' ('occupied'/'available')"}), 400
 
-    bay["status"] = "Occupied" if occupied else "Available"
-    bay["irSensorState"] = f"Vehicle Detected ({device_id})" if occupied else f"Clear ({device_id})"
-    bay["vehicle"] = data.get("vehicle", "EV Detected via IR") if occupied else None
-    bay["estRemainingMin"] = int(data.get("est_remaining_min", 20)) if occupied else 0
+        bay["status"] = "Occupied" if occupied else "Available"
+        bay["sensorState"] = "Vehicle detected (NodeMCU)" if occupied else "Bay clear (NodeMCU)"
+
+    if "queue_count" in data:
+        try:
+            station["queueCount"] = max(0, int(data["queue_count"]))
+        except ValueError:
+            return jsonify({"error": "queue_count must be an integer"}), 400
 
     APP_META["dataSource"] = "iot"
+    APP_META["isDemo"] = False
     APP_META["iotConnected"] = True
     APP_META["lastUpdated"] = datetime.now().strftime("%I:%M:%S %p")
 
-    db_saved = log_sensor_event_if_connected(station_id, bay_id, device_id, occupied)
-    APP_META["dbConnected"] = db_saved or check_db_status()
-
-    mm4 = calculate_mm4(station["arrivalRate"], station["serviceRate"], len(station["queue"]))
-    log_mm4_snapshot_if_connected(station_id, len(station["queue"]), mm4)
-
     return jsonify({
         "status": "ok",
-        "station_id": station_id,
-        "bay": bay,
-        "db_saved": db_saved,
-        "mm4": mm4,
+        "station": enrich_station(station),
     })
 
 
@@ -213,7 +167,7 @@ def api_auth_signup():
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
     email = (data.get("email") or "").strip().lower()
-    vehicle = (data.get("vehicle") or "Tata Nexon EV").strip()
+    vehicle = (data.get("vehicle") or "EV Vehicle").strip()
     password = data.get("password") or ""
 
     if len(name) < 2:
@@ -231,7 +185,6 @@ def api_auth_signup():
         "password": password,  # Demo prototype only
         "vehicle": vehicle,
         "connector": "CCS2 (DC Fast)",
-        "batteryKwh": 40,
     }
     return jsonify({"user": public_user(USERS[email])}), 201
 
@@ -247,7 +200,6 @@ def api_auth_profile():
 
     user["vehicle"] = (data.get("vehicle") or user["vehicle"]).strip()
     user["connector"] = data.get("connector") or user["connector"]
-    user["batteryKwh"] = int(data.get("batteryKwh") or user["batteryKwh"])
 
     return jsonify({"user": public_user(user)})
 

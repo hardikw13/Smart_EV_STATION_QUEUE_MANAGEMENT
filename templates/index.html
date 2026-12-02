@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EV Smart Charging Queue Management System</title>
+  <title>VoltQueue — EV Smart Charging</title>
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
   <!-- Top Navigation Bar -->
   <header class="navbar">
     <div class="container nav-inner">
-      <a href="#dashboard" class="brand" data-section="dashboard">
+      <a href="#dashboard" class="brand" id="brandLink">
         <span class="brand-icon" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
@@ -22,26 +22,25 @@
         </span>
       </a>
 
-      <button class="nav-toggle" id="navToggle" aria-label="Toggle navigation menu" aria-expanded="false">
+      <button class="nav-toggle hidden" id="navToggle" aria-label="Toggle navigation menu" aria-expanded="false">
         <span></span><span></span><span></span>
       </button>
 
-      <nav class="nav-links" id="navLinks">
+      <nav class="nav-links hidden" id="navLinks">
         <button class="nav-btn active" data-section="dashboard">Dashboard</button>
-        <button class="nav-btn" data-section="queue">Queue &amp; M/M/4</button>
-        <button class="nav-btn" data-section="stations">Stations &amp; Map</button>
-        <button class="nav-btn" data-section="account" id="navAccountBtn">Login / Sign Up</button>
+        <button class="nav-btn" data-section="stations">Nearby Stations</button>
+        <button class="nav-btn" data-section="profile" id="navProfileBtn">Profile</button>
       </nav>
     </div>
   </header>
 
-  <!-- Data Source Notice Banner -->
-  <div class="status-banner" id="dataSourceBanner">
+  <!-- Data Source Notice Banner (hidden on initial auth screen) -->
+  <div class="status-banner hidden" id="dataSourceBanner">
     <div class="container status-banner-inner">
       <div class="status-pill-group">
         <span class="dot-indicator sample" id="sourceDot"></span>
         <span id="sourceLabel">
-          <strong>Sample Data Mode:</strong> Displaying sample station &amp; sensor data (NodeMCU &amp; PostgreSQL not connected yet).
+          <strong>DEMO MODE:</strong> Showing sample station &amp; sensor data (Firebase is not configured yet).
         </span>
       </div>
       <span class="sync-time" id="lastSyncText">Last updated: --</span>
@@ -53,249 +52,17 @@
     <!-- Toast Notification -->
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <!-- ==================== SECTION 1: DASHBOARD ==================== -->
-    <section id="section-dashboard" class="page-section active">
-      <div class="section-header">
-        <div>
-          <h1>Charging Station Dashboard</h1>
-          <p class="subtitle" id="dashboardStationTitle">GreenGrid EV Hub — Sector 14 (4 Charging Bays)</p>
-        </div>
-        <div class="header-actions">
-          <button class="btn btn-outline" id="refreshBtn" title="Refresh status">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-            </svg>
-            Refresh
-          </button>
-          <button class="btn btn-primary" id="quickJoinQueueBtn">Join Queue</button>
-        </div>
+    <!-- ==================== INITIAL SCREEN: LOGIN / SIGN UP / GUEST ==================== -->
+    <section id="section-auth" class="page-section active">
+      <div class="auth-hero">
+        <span class="badge badge-sample">Demo Preview &bull; 2-Bay Prototype</span>
+        <h1>Welcome to VoltQueue</h1>
+        <p class="subtitle">
+          Check EV charging bay availability, sensor-detected queue count, and estimated wait times before you arrive.
+        </p>
       </div>
 
-      <!-- Summary KPI Cards -->
-      <div class="kpi-grid">
-        <article class="kpi-card kpi-green">
-          <div class="kpi-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-              <polyline points="22 4 12 14.01 9 11.01"></polyline>
-            </svg>
-          </div>
-          <div>
-            <span class="kpi-label">Available Bays</span>
-            <strong class="kpi-value" id="kpiAvailable">2 / 4</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-amber">
-          <div class="kpi-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-            </svg>
-          </div>
-          <div>
-            <span class="kpi-label">Occupied Bays</span>
-            <strong class="kpi-value" id="kpiOccupied">2 / 4</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-blue">
-          <div class="kpi-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-              <circle cx="9" cy="7" r="4"></circle>
-              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-            </svg>
-          </div>
-          <div>
-            <span class="kpi-label">Vehicles in Queue</span>
-            <strong class="kpi-value" id="kpiQueueCount">3</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-teal">
-          <div class="kpi-icon">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-          </div>
-          <div>
-            <span class="kpi-label">Est. Waiting Time (M/M/4)</span>
-            <strong class="kpi-value" id="kpiWaitTime">-- min</strong>
-          </div>
-        </article>
-      </div>
-
-      <!-- 4 Charging Bays Grid -->
-      <div class="subsection-title">
-        <h2>Charging Bays (4 Servers)</h2>
-        <span class="hint-text">Click any bay card to inspect details &amp; sensor status</span>
-      </div>
-      <div class="bays-grid" id="baysGrid">
-        <!-- Populated dynamically by app.js -->
-      </div>
-
-      <!-- Dashboard Lower Strip: User Queue Ticket + Station Quick Summary -->
-      <div class="dashboard-lower-grid">
-        <article class="card" id="userTicketCard">
-          <div class="card-header">
-            <h3>Your Queue Status</h3>
-            <span class="badge badge-neutral" id="userTicketBadge">Not in Queue</span>
-          </div>
-          <div id="userTicketBody" class="card-body">
-            <p class="muted">You are not currently waiting in the charging queue. Join the queue to reserve your spot and see your estimated wait time.</p>
-            <button class="btn btn-primary btn-sm" id="ticketJoinBtn">Join Charging Queue</button>
-          </div>
-        </article>
-
-        <article class="card">
-          <div class="card-header">
-            <h3>Selected Station Info</h3>
-            <button class="link-btn" data-section="stations">View Map &amp; Nearby &rarr;</button>
-          </div>
-          <div class="card-body" id="dashboardStationSummary">
-            <!-- Populated by app.js -->
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- ==================== SECTION 2: QUEUE & M/M/4 MODEL ==================== -->
-    <section id="section-queue" class="page-section">
-      <div class="section-header">
-        <div>
-          <h1>Queue Status &amp; M/M/4 Model</h1>
-          <p class="subtitle">Multi-server queueing model with 4 charging bays (c = 4)</p>
-        </div>
-        <div class="header-actions">
-          <button class="btn btn-primary" id="queueSectionJoinBtn">Join Queue</button>
-          <button class="btn btn-outline hidden" id="queueSectionLeaveBtn">Leave Queue</button>
-        </div>
-      </div>
-
-      <div class="two-col-grid">
-        <!-- Left: Active Queue List -->
-        <article class="card">
-          <div class="card-header">
-            <h3>Vehicles Waiting in Queue</h3>
-            <span class="badge badge-info" id="queueListCountBadge">3 Waiting</span>
-          </div>
-          <div class="card-body">
-            <p class="muted small-note">
-              This queue uses sample vehicle entries when live NodeMCU / PostgreSQL data is unavailable.
-            </p>
-            <ul class="queue-list" id="queueList">
-              <!-- Populated by app.js -->
-            </ul>
-          </div>
-        </article>
-
-        <!-- Right: M/M/4 Queueing Model Calculator -->
-        <article class="card">
-          <div class="card-header">
-            <h3>M/M/4 Wait Time Estimator</h3>
-            <span class="badge badge-sample">Sample Parameters</span>
-          </div>
-          <div class="card-body">
-            <p class="muted small-note">
-              Calculates waiting metrics using the Erlang-C formula for <strong>c = 4 charging bays</strong>. Adjust arrival rate (&lambda;) or service rate (&mu;) to test scenarios.
-            </p>
-
-            <div class="slider-group">
-              <div class="slider-label">
-                <label for="arrivalRateSlider">Arrival Rate (&lambda;): vehicles / hour</label>
-                <strong id="arrivalRateValue">6.0</strong>
-              </div>
-              <input type="range" id="arrivalRateSlider" min="1" max="15" step="0.5" value="6" />
-            </div>
-
-            <div class="slider-group">
-              <div class="slider-label">
-                <label for="serviceRateSlider">Service Rate per Bay (&mu;): vehicles / hour</label>
-                <strong id="serviceRateValue">2.0</strong>
-              </div>
-              <input type="range" id="serviceRateSlider" min="0.5" max="5" step="0.25" value="2" />
-            </div>
-
-            <div class="mm4-metrics-grid" id="mm4MetricsGrid">
-              <!-- Populated by app.js -->
-            </div>
-
-            <div class="mm4-actions">
-              <button class="btn btn-outline btn-sm" id="resetMm4Btn">Reset Sample Rates</button>
-              <span class="muted tiny-note" id="mm4StabilityNote"></span>
-            </div>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- ==================== SECTION 3: STATIONS & MAP ==================== -->
-    <section id="section-stations" class="page-section">
-      <div class="section-header">
-        <div>
-          <h1>Station Details &amp; Nearby Map</h1>
-          <p class="subtitle">Check bay availability, location, and nearby EV charging hubs</p>
-        </div>
-      </div>
-
-      <div class="two-col-grid stations-layout">
-        <!-- Left: Selected Station Details + Nearby List -->
-        <div class="stations-left">
-          <article class="card" id="selectedStationCard">
-            <!-- Populated by app.js -->
-          </article>
-
-          <article class="card">
-            <div class="card-header">
-              <h3>Nearby Charging Stations</h3>
-              <span class="badge badge-neutral" id="nearbyCountBadge">4 Stations</span>
-            </div>
-            <div class="card-body">
-              <div class="station-list" id="stationList">
-                <!-- Populated by app.js -->
-              </div>
-            </div>
-          </article>
-        </div>
-
-        <!-- Right: Interactive Fallback Map -->
-        <article class="card map-card">
-          <div class="card-header">
-            <h3>Interactive Station Map</h3>
-            <span class="badge badge-sample">Fallback Map (No API Key Required)</span>
-          </div>
-          <div class="card-body">
-            <div class="map-container" id="fallbackMap">
-              <!-- Interactive SVG Map rendered by app.js -->
-            </div>
-            <div class="map-legend">
-              <span><i class="legend-dot green"></i> Bays Available</span>
-              <span><i class="legend-dot amber"></i> Busy / High Queue</span>
-              <span><i class="legend-dot user"></i> Your Location (Sample)</span>
-            </div>
-            <p class="muted tiny-note map-api-note">
-              <strong>Map Configuration Note:</strong> This interactive SVG map works offline without external API keys. To enable Google Maps or Leaflet/Mapbox later, add your API key and map container setup inside <code>static/js/api.js</code>.
-            </p>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- ==================== SECTION 4: ACCOUNT & PROFILE ==================== -->
-    <section id="section-account" class="page-section">
-      <div class="section-header">
-        <div>
-          <h1>User Account &amp; EV Profile</h1>
-          <p class="subtitle">Sign in to manage your EV details and track your queue spot</p>
-        </div>
-      </div>
-
-      <!-- Auth View (shown when logged out) -->
-      <div id="authContainer" class="auth-wrapper">
+      <div class="auth-wrapper">
         <article class="card auth-card">
           <div class="auth-tabs">
             <button class="auth-tab active" id="tabLoginBtn" data-auth-tab="login">Login</button>
@@ -303,14 +70,14 @@
           </div>
 
           <div class="demo-notice">
-            <strong>Demo Authentication:</strong> This account flow is a beginner-friendly prototype using local/demo storage (not production security).
+            <strong>Demo Account Notice:</strong> Sign in with the demo credentials below, create a temporary profile, or explore as a guest.
           </div>
 
           <!-- Login Form -->
           <form id="loginForm" class="auth-form" novalidate>
             <div class="form-group">
               <label for="loginEmail">Email Address</label>
-              <input type="email" id="loginEmail" placeholder="e.g., driver@evcharge.edu" required />
+              <input type="email" id="loginEmail" placeholder="e.g., aarav@evuser.com" required />
               <span class="field-error" id="loginEmailError"></span>
             </div>
             <div class="form-group">
@@ -321,7 +88,7 @@
             <div class="form-error-box hidden" id="loginFormError"></div>
             <button type="submit" class="btn btn-primary btn-block">Sign In</button>
             <p class="demo-hint">
-              Quick demo account: <code>aarav@evuser.com</code> / <code>ev123456</code>
+              Demo login: <code>aarav@evuser.com</code> / <code>ev123456</code>
             </p>
           </form>
 
@@ -329,7 +96,7 @@
           <form id="signupForm" class="auth-form hidden" novalidate>
             <div class="form-group">
               <label for="signupName">Full Name</label>
-              <input type="text" id="signupName" placeholder="e.g., Aarav Sharma" required />
+              <input type="text" id="signupName" placeholder="e.g., Aarav Verma" required />
               <span class="field-error" id="signupNameError"></span>
             </div>
             <div class="form-group">
@@ -338,8 +105,8 @@
               <span class="field-error" id="signupEmailError"></span>
             </div>
             <div class="form-group">
-              <label for="signupVehicle">EV Model</label>
-              <input type="text" id="signupVehicle" placeholder="e.g., Tata Nexon EV" />
+              <label for="signupVehicle">EV Model (Optional)</label>
+              <input type="text" id="signupVehicle" placeholder="e.g., My EV" />
             </div>
             <div class="form-group">
               <label for="signupPassword">Password</label>
@@ -354,10 +121,241 @@
             <div class="form-error-box hidden" id="signupFormError"></div>
             <button type="submit" class="btn btn-primary btn-block">Create Account</button>
           </form>
+
+          <div class="guest-divider">
+            <span>or</span>
+          </div>
+          <div class="guest-action-wrap">
+            <button type="button" class="btn btn-outline btn-block" id="exploreGuestBtn">
+              Explore as Guest
+            </button>
+            <p class="muted tiny-note guest-subnote">
+              View station bay availability, queue count, and nearby stations without signing in.
+            </p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 1: USER DASHBOARD ==================== -->
+    <section id="section-dashboard" class="page-section">
+      <div class="section-header">
+        <div>
+          <div class="title-with-badge">
+            <h1 id="dashboardStationTitle">VoltQueue Demo Station 1</h1>
+            <span class="badge badge-sample" id="dashboardDemoBadge">DEMO</span>
+          </div>
+          <p class="subtitle" id="dashboardStationSubtitle">2 Charging Bays &bull; Last updated: --</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-outline" id="refreshBtn" title="Refresh status">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            Refresh
+          </button>
+          <button class="btn btn-primary" data-section="stations">Nearby Stations</button>
+        </div>
+      </div>
+
+      <!-- Summary KPI Cards -->
+      <div class="kpi-grid">
+        <article class="kpi-card kpi-green">
+          <div class="kpi-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+          </div>
+          <div>
+            <span class="kpi-label">Available Bays</span>
+            <strong class="kpi-value" id="kpiAvailable">1 / 2</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-amber">
+          <div class="kpi-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+          </div>
+          <div>
+            <span class="kpi-label">Occupied Bays</span>
+            <strong class="kpi-value" id="kpiOccupied">1 / 2</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-blue">
+          <div class="kpi-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+          </div>
+          <div>
+            <span class="kpi-label">Vehicles in Queue</span>
+            <strong class="kpi-value" id="kpiQueueCount">1</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-teal">
+          <div class="kpi-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+          </div>
+          <div>
+            <span class="kpi-label">Estimated Wait Time</span>
+            <strong class="kpi-value" id="kpiWaitTime">Approx. 15 min</strong>
+          </div>
         </article>
       </div>
 
-      <!-- Profile View (shown when logged in) -->
+      <!-- 2 Charging Bays Grid -->
+      <div class="subsection-title">
+        <h2>Charging Bays (2 Bays)</h2>
+        <span class="hint-text">Click a bay card to view status details</span>
+      </div>
+      <div class="bays-grid" id="baysGrid">
+        <!-- Populated dynamically by app.js -->
+      </div>
+
+      <!-- Dashboard Lower Strip: Sensor Queue Note + Station Summary -->
+      <div class="dashboard-lower-grid">
+        <article class="card">
+          <div class="card-header">
+            <h3>Automatic Queue Detection</h3>
+            <span class="badge badge-info" id="queueMethodBadge">Sensor-Detected</span>
+          </div>
+          <div class="card-body">
+            <p id="dashboardQueueExplanation" class="muted small-note">
+              Queue length is detected automatically by station sensors &mdash; no manual check-in is needed.
+            </p>
+            <div class="station-detail-grid">
+              <div class="detail-chip">
+                <span>Vehicles Waiting</span>
+                <strong id="summaryQueueCount">1 waiting</strong>
+              </div>
+              <div class="detail-chip">
+                <span>Estimated Wait</span>
+                <strong id="summaryWaitLabel">Approx. 15 min</strong>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h3>Station Details</h3>
+            <button class="link-btn" data-section="stations">Switch Station &rarr;</button>
+          </div>
+          <div class="card-body" id="dashboardStationSummary">
+            <!-- Populated by app.js -->
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: NEARBY STATIONS & MAP ==================== -->
+    <section id="section-stations" class="page-section">
+      <div class="section-header">
+        <div>
+          <div class="title-with-badge">
+            <h1>Nearby Stations</h1>
+            <span class="badge badge-sample" id="stationsDemoBadge">DEMO DATA</span>
+          </div>
+          <p class="subtitle">Select a station on the map or list to view bay availability, queue count, and wait time</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-outline" id="requestLocationBtn">Use My Location</button>
+        </div>
+      </div>
+
+      <!-- Browser Location Permission Status -->
+      <div class="location-bar" id="locationStatusBar">
+        <span id="locationStatusText">Location access helps show stations near you once live station coordinates are configured.</span>
+      </div>
+
+      <div class="two-col-grid stations-layout">
+        <!-- Left: Selected Station Details + Station List -->
+        <div class="stations-left">
+          <article class="card" id="selectedStationCard">
+            <!-- Populated by app.js -->
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <h3>Available Demo Stations</h3>
+              <span class="badge badge-sample" id="nearbyCountBadge">3 Demo Stations</span>
+            </div>
+            <div class="card-body">
+              <div class="station-list" id="stationList">
+                <!-- Populated by app.js -->
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Right: Map / Demo Fallback Map -->
+        <article class="card map-card">
+          <div class="card-header">
+            <h3>Station Map</h3>
+            <span class="badge badge-sample" id="mapStatusBadge">Demo Fallback Map</span>
+          </div>
+          <div class="card-body">
+            <div class="map-fallback-alert" id="mapConfigNotice">
+              <strong>Demo Map Fallback:</strong> Live map tiles and real station GPS coordinates are not configured yet. Showing interactive demo station markers so you can preview station selection.
+              <br />
+              <span class="tiny-note">To enable live maps later, add your map API key and station coordinates in <code>static/js/firebase_service.js</code>.</span>
+            </div>
+
+            <div class="map-container" id="fallbackMap">
+              <!-- Interactive SVG Demo Map rendered by app.js -->
+            </div>
+
+            <div class="map-legend">
+              <span><i class="legend-dot green"></i> Bay Available</span>
+              <span><i class="legend-dot amber"></i> All Bays Occupied</span>
+              <span><i class="legend-dot user"></i> Your Location Indicator</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3: PROFILE ==================== -->
+    <section id="section-profile" class="page-section">
+      <div class="section-header">
+        <div>
+          <h1>Your Profile</h1>
+          <p class="subtitle">Manage your account and EV charging preferences</p>
+        </div>
+      </div>
+
+      <!-- Guest Notice View (shown when exploring as guest) -->
+      <div id="guestProfileCard" class="hidden">
+        <article class="card guest-profile-card">
+          <div class="card-header">
+            <h3>Exploring as Guest</h3>
+            <span class="badge badge-neutral">Guest Mode</span>
+          </div>
+          <div class="card-body">
+            <p class="muted">
+              You are viewing VoltQueue in guest mode. Sign in or create an account to save your EV model and preferred connector.
+            </p>
+            <div class="header-actions">
+              <button class="btn btn-primary" id="guestToLoginBtn">Sign In / Sign Up</button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Logged-in Profile View -->
       <div id="profileContainer" class="hidden">
         <div class="two-col-grid">
           <article class="card">
@@ -377,7 +375,7 @@
               <form id="profileForm" class="profile-form">
                 <div class="form-group">
                   <label for="profileVehicleInput">Your EV Model</label>
-                  <input type="text" id="profileVehicleInput" placeholder="e.g., Tata Nexon EV" />
+                  <input type="text" id="profileVehicleInput" placeholder="e.g., EV Hatchback" />
                 </div>
                 <div class="form-group">
                   <label for="profileConnectorSelect">Preferred Connector</label>
@@ -387,32 +385,28 @@
                     <option value="CHAdeMO">CHAdeMO</option>
                   </select>
                 </div>
-                <div class="form-group">
-                  <label for="profileBatteryInput">Battery Capacity (kWh)</label>
-                  <input type="number" id="profileBatteryInput" min="10" max="150" value="40" />
-                </div>
-                <button type="submit" class="btn btn-primary">Save EV Profile</button>
+                <button type="submit" class="btn btn-primary">Save Preferences</button>
               </form>
             </div>
           </article>
 
           <article class="card">
             <div class="card-header">
-              <h3>Hardware &amp; Database Integration Info</h3>
-              <span class="badge badge-neutral">Project Reference</span>
+              <h3>App Data Status</h3>
+              <span class="badge badge-sample" id="profileDataBadge">Demo Mode</span>
             </div>
             <div class="card-body info-stack">
               <div class="info-item">
-                <strong>IoT Sensor Status (NodeMCU + IR)</strong>
-                <p class="muted" id="profileIotStatus">Waiting for NodeMCU data at <code>POST /api/iot/sensor</code>. Currently using sample data.</p>
+                <strong>Station &amp; Sensor Feed</strong>
+                <p class="muted" id="profileSensorStatus">
+                  Currently displaying demo data. Firebase is not configured yet (planned flow: NodeMCU sensors &rarr; Firebase &rarr; VoltQueue).
+                </p>
               </div>
               <div class="info-item">
-                <strong>Database Status (PostgreSQL)</strong>
-                <p class="muted" id="profileDbStatus">Not connected. Using sample data fallback until PostgreSQL is configured.</p>
-              </div>
-              <div class="info-item">
-                <strong>Queueing Engine</strong>
-                <p class="muted">M/M/4 Multi-Server Model (<code>queue_model.py</code> &amp; <code>queue_model.js</code>)</p>
+                <strong>Location Permission</strong>
+                <p class="muted" id="profileLocationStatus">
+                  Not requested yet. Open Nearby Stations to grant browser location access.
+                </p>
               </div>
             </div>
           </article>
@@ -425,15 +419,14 @@
   <div class="modal-backdrop hidden" id="bayModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalBayTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <h3 id="modalBayTitle">Charging Bay #1</h3>
+        <h3 id="modalBayTitle">Bay 1</h3>
         <button class="modal-close" id="modalCloseBtn" aria-label="Close modal">&times;</button>
       </div>
       <div class="modal-body" id="modalBayBody">
         <!-- Populated by app.js -->
       </div>
       <div class="modal-footer">
-        <button class="btn btn-outline" id="modalCloseFooterBtn">Close</button>
-        <button class="btn btn-primary" id="modalActionBtn">Join Queue</button>
+        <button class="btn btn-primary" id="modalCloseFooterBtn">Close</button>
       </div>
     </div>
   </div>
@@ -441,15 +434,16 @@
   <!-- Footer -->
   <footer class="footer">
     <div class="container footer-inner">
-      <span>EV Smart Charging Queue Management System &bull; 5th Semester Project</span>
-      <span>M/M/4 Queueing Model &bull; Flask + Vanilla JS</span>
+      <span>VoltQueue &bull; EV Smart Charging</span>
+      <span>2-Bay Prototype &bull; Demo Data Mode until Firebase is connected</span>
     </div>
   </footer>
 
-  <!-- Scripts: clearly separated sample data, M/M/4 math, API client, and UI controller -->
+  <!-- Scripts: sample data, queue wait-time calculator, Firebase data service, Flask API client, and UI controller -->
   <script src="/static/js/sample_data.js"></script>
   <script src="/static/js/queue_model.js"></script>
   <script src="/static/js/api.js"></script>
+  <script src="/static/js/firebase_service.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>
