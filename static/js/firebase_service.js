@@ -3,32 +3,45 @@
  * ---------------------------------------------------------
  * Sensor & Station Data Service for VoltQueue.
  *
- * Planned Live Data Flow:
- *   ESP32 (IR / Ultrasonic Sensors)
- *     -> Firebase Realtime Database / Firestore (or Flask /api/iot/sensor)
- *     -> firebase_service.js
- *     -> VoltQueue Web App UI
+ * Data flow:
+ *   ESP32 sensors -> Firebase Realtime Database
+ *   -> firebase_service.js -> VoltQueue Web App
  *
- * IMPORTANT:
- *   - Firebase is NOT configured yet, so FIREBASE_CONFIG is null.
- *   - Never invent Firebase credentials or claim Firebase is connected
- *     when it is not.
- *   - Until Firebase credentials are added below, this service loads
- *     clearly labelled DEMO data (from Flask /api/state or sample_data.js).
+ * Until sensor data is connected, station status uses demo data.
  */
 
 window.FirebaseSensorService = (function () {
-  // Replace `null` with your Firebase project's web config object when ready:
-  // {
-  //   apiKey: "...",
-  //   authDomain: "...",
-  //   databaseURL: "https://<project-id>.firebaseio.com",
-  //   projectId: "..."
-  // }
-  const FIREBASE_CONFIG = null;
+  // Keep your existing Firebase web config object here.
+  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
+  const firebaseConfig = {
+    apiKey: "AIzaSyA_NxCWz9uitlIk4kP2bdOgsp3c5SiRY2s",
+    authDomain: "voltqueue-b6aad.firebaseapp.com",
+    databaseURL: "https://voltqueue-b6aad-default-rtdb.firebaseio.com",
+    projectId: "voltqueue-b6aad",
+    storageBucket: "voltqueue-b6aad.firebasestorage.app",
+    messagingSenderId: "47694676477",
+    appId: "1:47694676477:web:b98954da6a9439e89c9994",
+    measurementId: "G-06LCPQW58N"
+  };
+  // Initialize Firebase (compat SDK)
+  if (
+    firebaseConfig.apiKey &&
+    typeof firebase !== "undefined" &&
+    !firebase.apps.length
+  ) {
+    firebase.initializeApp(firebaseConfig);
+  }
 
-  // Replace `null` with your map provider key when real map tiles & GPS
-  // station coordinates are ready (e.g., Google Maps or Mapbox).
+  const auth =
+    typeof firebase !== "undefined" && firebase.apps.length
+      ? firebase.auth()
+      : null;
+
+  const db =
+    typeof firebase !== "undefined" && firebase.apps.length
+      ? firebase.database()
+      : null;
+
   const MAP_CONFIG = {
     provider: null,
     apiKey: null
@@ -36,9 +49,11 @@ window.FirebaseSensorService = (function () {
 
   function isFirebaseConfigured() {
     return Boolean(
-      FIREBASE_CONFIG &&
-        FIREBASE_CONFIG.apiKey &&
-        (FIREBASE_CONFIG.databaseURL || FIREBASE_CONFIG.projectId)
+      firebaseConfig &&
+      firebaseConfig.apiKey &&
+      (firebaseConfig.databaseURL || firebaseConfig.projectId) &&
+      auth &&
+      db
     );
   }
 
@@ -47,8 +62,7 @@ window.FirebaseSensorService = (function () {
   }
 
   /**
-   * Normalize a station object so UI code always receives consistent
-   * 2-bay counts and wait-time estimates from QueueModel.
+   * Normalize station data to 2 charging bays and calculate wait time.
    */
   function normalizeStation(rawStation) {
     const bays = (rawStation.bays || []).slice(0, 2);
@@ -77,42 +91,43 @@ window.FirebaseSensorService = (function () {
 
   /**
    * Load station & bay sensor state.
-   * When Firebase is configured, add your Firebase Realtime DB / Firestore
-   * read here. Until then, returns clearly labelled DEMO data.
+   * Firebase station-data reading will be connected separately.
    */
   async function loadStationState() {
     if (isFirebaseConfigured()) {
-      // Integration point for Firebase SDK:
-      // 1. Initialize Firebase app with FIREBASE_CONFIG
-      // 2. Read `/stations` snapshot from Firebase Realtime DB or Firestore
-      // 3. Return normalized stations with isDemo: false, firebaseConfigured: true
+      // TODO: Read station data from Firebase Realtime Database.
     }
 
     try {
       const backendData = await window.EVApi.getState();
       const stations = (backendData.stations || []).map(normalizeStation);
-      const isLiveIot = Boolean(backendData.meta && backendData.meta.iotConnected);
+      const isLiveIot = Boolean(
+        backendData.meta && backendData.meta.iotConnected
+      );
 
       return {
         meta: {
           dataSource: isLiveIot ? "iot" : "demo",
           isDemo: !isLiveIot,
-          firebaseConfigured: false,
+          firebaseConfigured: isFirebaseConfigured(),
           iotConnected: isLiveIot,
           mapConfigured: isMapConfigured(),
-          lastUpdated: (backendData.meta && backendData.meta.lastUpdated) || formatCurrentTime()
+          lastUpdated:
+            (backendData.meta && backendData.meta.lastUpdated) ||
+            formatCurrentTime()
         },
         stations
       };
     } catch (err) {
-      const fallbackStations = JSON.parse(JSON.stringify(window.SAMPLE_DATA.stations)).map(
-        normalizeStation
-      );
+      const fallbackStations = JSON.parse(
+        JSON.stringify(window.SAMPLE_DATA.stations)
+      ).map(normalizeStation);
+
       return {
         meta: {
           dataSource: "demo",
           isDemo: true,
-          firebaseConfigured: false,
+          firebaseConfigured: isFirebaseConfigured(),
           iotConnected: false,
           mapConfigured: isMapConfigured(),
           lastUpdated: `Demo Snapshot (${formatCurrentTime()})`
@@ -122,14 +137,171 @@ window.FirebaseSensorService = (function () {
     }
   }
 
+  const PREFS_KEY_PREFIX = "voltqueue_ev_prefs_";
+
+  function loadUserPrefs(uid) {
+    if (!uid) return {};
+    try {
+      const raw = localStorage.getItem(`${PREFS_KEY_PREFIX}${uid}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveUserPrefs(uid, prefs) {
+    if (!uid) return;
+    try {
+      localStorage.setItem(
+        `${PREFS_KEY_PREFIX}${uid}`,
+        JSON.stringify({
+          vehicle: prefs.vehicle || "EV Vehicle",
+          connector: prefs.connector || "CCS2 (DC Fast)"
+        })
+      );
+    } catch {
+      // Ignore localStorage quota/access errors
+    }
+  }
+
+  function buildAppUser(fbUser, overrides = {}) {
+    const prefs = loadUserPrefs(fbUser.uid);
+    const email = fbUser.email || "";
+    const fallbackName = email ? email.split("@")[0] : "EV Driver";
+    return {
+      uid: fbUser.uid,
+      name: overrides.name || fbUser.displayName || fallbackName,
+      email,
+      vehicle: overrides.vehicle || prefs.vehicle || "EV Vehicle",
+      connector: overrides.connector || prefs.connector || "CCS2 (DC Fast)"
+    };
+  }
+
+  function formatAuthError(err) {
+    const code = err && err.code ? String(err.code) : "";
+    switch (code) {
+      case "auth/email-already-in-use":
+        return "An account with this email already exists. Please sign in instead.";
+      case "auth/invalid-email":
+        return "Please enter a valid email address.";
+      case "auth/weak-password":
+        return "Password is too weak. Please use at least 6 characters.";
+      case "auth/user-not-found":
+      case "auth/wrong-password":
+      case "auth/invalid-credential":
+        return "Incorrect email or password. Please check your credentials and try again.";
+      case "auth/user-disabled":
+        return "This account has been disabled.";
+      case "auth/too-many-requests":
+        return "Too many attempts. Please wait a moment and try again.";
+      case "auth/operation-not-allowed":
+        return "Email/Password sign-in is not enabled in Firebase Console yet.";
+      case "auth/network-request-failed":
+        return "Network error while contacting Firebase. Check your internet connection.";
+      default:
+        return (err && err.message) || "Authentication failed. Please try again.";
+    }
+  }
+
+  function getAuth() {
+    return auth;
+  }
+
   /**
-   * Subscribe hook for future Firebase real-time `onValue` listener.
+   * Firebase Authentication: login with email and password.
+   */
+  async function login(email, password) {
+    if (!auth) {
+      throw new Error("Firebase Authentication is not initialized. Check your Firebase scripts and config.");
+    }
+
+    try {
+      const result = await auth.signInWithEmailAndPassword(email, password);
+      return {
+        user: buildAppUser(result.user)
+      };
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }
+
+  /**
+   * Firebase Authentication: create account with email and password.
+   */
+  async function signup({ name, email, vehicle, password }) {
+    if (!auth) {
+      throw new Error("Firebase Authentication is not initialized. Check your Firebase scripts and config.");
+    }
+
+    try {
+      const result = await auth.createUserWithEmailAndPassword(email, password);
+
+      if (name) {
+        await result.user.updateProfile({
+          displayName: name
+        });
+      }
+
+      const cleanVehicle = (vehicle || "").trim() || "EV Vehicle";
+      saveUserPrefs(result.user.uid, {
+        vehicle: cleanVehicle,
+        connector: "CCS2 (DC Fast)"
+      });
+
+      return {
+        user: buildAppUser(result.user, {
+          name,
+          vehicle: cleanVehicle,
+          connector: "CCS2 (DC Fast)"
+        })
+      };
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }
+
+  /**
+   * Save EV preferences locally for a Firebase-authenticated user.
+   */
+  function saveProfilePreferences(user) {
+    if (user && user.uid) {
+      saveUserPrefs(user.uid, {
+        vehicle: user.vehicle,
+        connector: user.connector
+      });
+    }
+  }
+
+  /**
+   * Listen for Firebase Auth session changes (login/logout/reload).
+   */
+  function onAuthStateChanged(callback) {
+    if (!auth) {
+      return () => {};
+    }
+    return auth.onAuthStateChanged((fbUser) => {
+      callback(fbUser ? buildAppUser(fbUser) : null);
+    });
+  }
+
+  /**
+   * Sign out the current Firebase user.
+   */
+  async function logout() {
+    if (auth) {
+      await auth.signOut();
+    }
+  }
+
+  /**
+   * Subscribe hook for future Firebase real-time sensor updates.
    */
   function subscribeToSensors(onUpdate) {
     if (isFirebaseConfigured()) {
-      // Future Firebase real-time listener goes here.
+      // TODO: Add Firebase Realtime Database listener here.
     }
-    return () => {};
+
+    return () => { };
   }
 
   function formatCurrentTime() {
@@ -143,7 +315,13 @@ window.FirebaseSensorService = (function () {
   return {
     isFirebaseConfigured,
     isMapConfigured,
+    getAuth,
     loadStationState,
-    subscribeToSensors
+    subscribeToSensors,
+    login,
+    signup,
+    logout,
+    onAuthStateChanged,
+    saveProfilePreferences
   };
 })();

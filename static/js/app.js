@@ -47,6 +47,8 @@
     }
   };
 
+  let isAuthSubmitting = false;
+
   // ==================== INITIALIZATION ====================
   document.addEventListener("DOMContentLoaded", () => {
     bindNavigation();
@@ -60,6 +62,25 @@
     } else {
       state.activeSection = "auth";
     }
+
+    // Keep UI synced with Firebase Auth session state
+    window.FirebaseSensorService.onAuthStateChanged((fbUser) => {
+      if (isAuthSubmitting) return;
+
+      if (fbUser) {
+        saveUser(fbUser);
+        if (state.activeSection === "auth") {
+          switchSection("stations");
+        }
+        renderProfileSection();
+      } else if (!state.isGuest && state.user) {
+        saveUser(null);
+        if (state.activeSection !== "auth") {
+          switchSection("auth");
+        }
+        renderProfileSection();
+      }
+    });
 
     loadAppState();
   });
@@ -832,7 +853,12 @@
       switchSection("auth");
     });
 
-    document.getElementById("logoutBtn").addEventListener("click", () => {
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      try {
+        await window.FirebaseSensorService.logout();
+      } catch {
+        // Proceed with local sign-out cleanup even if network signOut fails
+      }
       saveUser(null);
       setGuestMode(false);
       resetStationSearch();
@@ -871,28 +897,29 @@
     }
     if (!valid) return;
 
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    const originalBtnText = submitBtn ? submitBtn.textContent : "Sign In";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Signing In...";
+    }
+
+    isAuthSubmitting = true;
     try {
-      const res = await window.EVApi.login(email, password);
+      const res = await window.FirebaseSensorService.login(email, password);
       saveUser(res.user);
       resetStationSearch();
       switchSection("stations");
       renderProfileSection();
       showToast(`Welcome back, ${res.user.name}!`);
     } catch (err) {
-      if (err.message.includes("Failed to fetch")) {
-        saveUser({
-          name: email.split("@")[0],
-          email,
-          vehicle: "EV Vehicle",
-          connector: "CCS2 (DC Fast)"
-        });
-        resetStationSearch();
-        switchSection("stations");
-        renderProfileSection();
-        showToast("Signed in (Offline Demo Mode)");
-      } else {
-        formErr.textContent = err.message;
-        formErr.classList.remove("hidden");
+      formErr.textContent = err.message || "Unable to sign in. Please try again.";
+      formErr.classList.remove("hidden");
+    } finally {
+      isAuthSubmitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalBtnText;
       }
     }
   }
@@ -936,23 +963,29 @@
     }
     if (!valid) return;
 
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    const originalBtnText = submitBtn ? submitBtn.textContent : "Create Account";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Creating Account...";
+    }
+
+    isAuthSubmitting = true;
     try {
-      const res = await window.EVApi.signup({ name, email, vehicle, password });
+      const res = await window.FirebaseSensorService.signup({ name, email, vehicle, password });
       saveUser(res.user);
       resetStationSearch();
       switchSection("stations");
       renderProfileSection();
       showToast(`Welcome to VoltQueue, ${res.user.name}!`);
     } catch (err) {
-      if (err.message.includes("Failed to fetch")) {
-        saveUser({ name, email, vehicle, connector: "CCS2 (DC Fast)" });
-        resetStationSearch();
-        switchSection("stations");
-        renderProfileSection();
-        showToast("Account created (Offline Demo Mode)");
-      } else {
-        formErr.textContent = err.message;
-        formErr.classList.remove("hidden");
+      formErr.textContent = err.message || "Unable to create account. Please try again.";
+      formErr.classList.remove("hidden");
+    } finally {
+      isAuthSubmitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalBtnText;
       }
     }
   }
@@ -967,10 +1000,16 @@
       connector: document.getElementById("profileConnectorSelect").value
     };
 
-    try {
-      const res = await window.EVApi.updateProfile(updated);
-      saveUser(res.user || updated);
-    } catch {
+    window.FirebaseSensorService.saveProfilePreferences(updated);
+
+    if (!updated.uid) {
+      try {
+        const res = await window.EVApi.updateProfile(updated);
+        saveUser(res.user || updated);
+      } catch {
+        saveUser(updated);
+      }
+    } else {
       saveUser(updated);
     }
 

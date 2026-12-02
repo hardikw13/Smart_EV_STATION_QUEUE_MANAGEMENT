@@ -1,18 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VoltQueue — EV Smart Charging</title>
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
+
 <body>
   <!-- Top Navigation Bar -->
   <header class="navbar">
     <div class="container nav-inner">
       <a href="#dashboard" class="brand" id="brandLink">
         <span class="brand-icon" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round">
             <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
           </svg>
         </span>
@@ -70,14 +73,15 @@
           </div>
 
           <div class="demo-notice">
-            <strong>Demo Account Notice:</strong> Sign in with the demo credentials below, create a temporary profile, or explore as a guest.
+            <strong>Sign In or Create Account:</strong> Use your email and password via Firebase Authentication, or
+            explore as a guest.
           </div>
 
           <!-- Login Form -->
           <form id="loginForm" class="auth-form" novalidate>
             <div class="form-group">
               <label for="loginEmail">Email Address</label>
-              <input type="email" id="loginEmail" placeholder="e.g., aarav@evuser.com" required />
+              <input type="email" id="loginEmail" placeholder="e.g., driver@example.com" required />
               <span class="field-error" id="loginEmailError"></span>
             </div>
             <div class="form-group">
@@ -88,7 +92,7 @@
             <div class="form-error-box hidden" id="loginFormError"></div>
             <button type="submit" class="btn btn-primary btn-block">Sign In</button>
             <p class="demo-hint">
-              Demo login: <code>aarav@evuser.com</code> / <code>ev123456</code>
+              New here? Switch to the <strong>Sign Up</strong> tab to create your account.
             </p>
           </form>
 
@@ -149,7 +153,8 @@
         </div>
         <div class="header-actions">
           <button class="btn btn-outline" id="refreshBtn" title="Refresh status">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
               <polyline points="23 4 23 10 17 10"></polyline>
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
             </svg>
@@ -269,7 +274,8 @@
             <h1>Find Charging Station</h1>
             <span class="badge badge-sample" id="stationsDemoBadge">DEMO DATA</span>
           </div>
-          <p class="subtitle">Search nearby or enter your journey start &amp; end to view our ESP32 model station on the map</p>
+          <p class="subtitle">Search nearby or enter your journey start &amp; end to view our ESP32 model station on the
+            map</p>
         </div>
         <div class="header-actions">
           <button class="btn btn-outline hidden" id="resetSearchBtn">Clear Search</button>
@@ -316,7 +322,8 @@
 
       <!-- Browser Location / Search Status -->
       <div class="location-bar" id="locationStatusBar">
-        <span id="locationStatusText">Choose Nearby Station or enter Journey Start &amp; End to search for our ESP32 charging station.</span>
+        <span id="locationStatusText">Choose Nearby Station or enter Journey Start &amp; End to search for our ESP32
+          charging station.</span>
       </div>
 
       <div class="two-col-grid stations-layout">
@@ -347,7 +354,8 @@
           </div>
           <div class="card-body">
             <div class="map-fallback-alert" id="mapConfigNotice">
-              <strong>Model Map View:</strong> Showing interactive map for our 1 ESP32 prototype station (Bay 1 &amp; Bay 2). Live ESP32 updates sync via <code>/api/iot/sensor</code> or Firebase.
+              <strong>Model Map View:</strong> Showing interactive map for our 1 ESP32 prototype station (Bay 1 &amp;
+              Bay 2). Live ESP32 updates sync via <code>/api/iot/sensor</code> or Firebase.
             </div>
 
             <div class="map-container" id="fallbackMap">
@@ -383,7 +391,8 @@
           </div>
           <div class="card-body">
             <p class="muted">
-              You are viewing VoltQueue in guest mode. Sign in or create an account to save your EV model and preferred connector.
+              You are viewing VoltQueue in guest mode. Sign in or create an account to save your EV model and preferred
+              connector.
             </p>
             <div class="header-actions">
               <button class="btn btn-primary" id="guestToLoginBtn">Sign In / Sign Up</button>
@@ -436,7 +445,8 @@
               <div class="info-item">
                 <strong>Station &amp; Sensor Feed</strong>
                 <p class="muted" id="profileSensorStatus">
-                  Currently displaying demo data. Firebase is not configured yet (planned flow: ESP32 sensors &rarr; Firebase / API &rarr; VoltQueue).
+                  Currently displaying demo data. Firebase is not configured yet (planned flow: ESP32 sensors &rarr;
+                  Firebase / API &rarr; VoltQueue).
                 </p>
               </div>
               <div class="info-item">
@@ -453,7 +463,8 @@
   </main>
 
   <!-- Bay Details Modal -->
-  <div class="modal-backdrop hidden" id="bayModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalBayTitle">
+  <div class="modal-backdrop hidden" id="bayModalBackdrop" role="dialog" aria-modal="true"
+    aria-labelledby="modalBayTitle">
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="modalBayTitle">Bay 1</h3>
@@ -480,7 +491,13 @@
   <script src="/static/js/sample_data.js"></script>
   <script src="/static/js/queue_model.js"></script>
   <script src="/static/js/api.js"></script>
+
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+
   <script src="/static/js/firebase_service.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
+
 </html>
