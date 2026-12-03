@@ -892,6 +892,9 @@
         maxZoom: 19
       }).addTo(leafletMap);
       leafletLayerGroup = window.L.layerGroup().addTo(leafletMap);
+      window.addEventListener("resize", () => {
+        if (leafletMap) leafletMap.invalidateSize();
+      });
     }
     return true;
   }
