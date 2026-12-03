@@ -309,12 +309,18 @@
               <span class="badge badge-available">Start &rarr; End</span>
             </div>
             <div class="journey-inputs-row">
-              <input type="text" id="journeyStartInput" placeholder="Journey Start (e.g., Campus Gate)" required />
-              <input type="text" id="journeyEndInput" placeholder="Journey End (e.g., City Center)" required />
+              <div class="autocomplete-wrap">
+                <input type="text" id="journeyStartInput" placeholder="Journey Start (e.g., India Gate, Delhi)" autocomplete="off" required />
+                <div class="autocomplete-list hidden" id="journeyStartSuggestions"></div>
+              </div>
+              <div class="autocomplete-wrap">
+                <input type="text" id="journeyEndInput" placeholder="Journey End (e.g., Cyber Hub, Gurugram)" autocomplete="off" required />
+                <div class="autocomplete-list hidden" id="journeyEndSuggestions"></div>
+              </div>
             </div>
             <div class="search-btn-row">
               <button type="submit" class="btn btn-primary btn-sm" id="searchJourneyBtn">Search Along Journey</button>
-              <button type="button" class="btn btn-outline btn-sm" id="fillStartGpsBtn">Start = My Location</button>
+              <button type="button" class="btn btn-outline btn-sm" id="fillStartGpsBtn">Use My Current Location</button>
             </div>
           </form>
         </div>
@@ -351,7 +357,12 @@
         <article class="card map-card">
           <div class="card-header">
             <h3>Station Map</h3>
-            <span class="badge badge-available" id="mapStatusBadge">OpenStreetMap &bull; Live</span>
+            <div class="header-actions">
+              <span class="badge badge-available" id="mapStatusBadge">OpenStreetMap &bull; Live</span>
+              <button type="button" class="btn btn-outline btn-sm" id="toggleMapFullscreenBtn" title="Toggle full screen map">
+                Full Screen
+              </button>
+            </div>
           </div>
           <div class="card-body">
             <div class="map-fallback-alert hidden" id="mapConfigNotice">
@@ -363,9 +374,10 @@
             </div>
 
             <div class="map-legend">
-              <span><i class="legend-dot green"></i> Bay Available</span>
-              <span><i class="legend-dot amber"></i> All Bays Occupied</span>
-              <span><i class="legend-dot user"></i> Your Live Location / Start</span>
+              <span><i class="legend-dot green"></i> ESP32 Station (Free)</span>
+              <span><i class="legend-dot amber"></i> ESP32 Station (Full)</span>
+              <span><i class="legend-dot osm"></i> EV Station on Path (OSM)</span>
+              <span><i class="legend-dot user"></i> Live Location / Start</span>
               <span><i class="legend-dot end"></i> Journey End</span>
             </div>
           </div>

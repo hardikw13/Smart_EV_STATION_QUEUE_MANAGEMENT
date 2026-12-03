@@ -754,6 +754,29 @@ code {
   display: block;
 }
 
+.map-card.map-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.map-card.map-fullscreen .card-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.map-card.map-fullscreen .map-container {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
 .map-pin {
   cursor: pointer;
   transition: transform 0.15s ease;
@@ -778,8 +801,58 @@ code {
 
 .legend-dot.green { background: var(--primary); }
 .legend-dot.amber { background: #f59e0b; }
+.legend-dot.osm { background: #0d9488; }
 .legend-dot.user { background: var(--blue); }
 .legend-dot.end { background: #dc2626; }
+
+/* ==================== AUTOCOMPLETE DROPDOWN ==================== */
+.autocomplete-wrap {
+  position: relative;
+}
+
+.autocomplete-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  max-height: 220px;
+  overflow-y: auto;
+  z-index: 35;
+}
+
+.autocomplete-item {
+  padding: 9px 12px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  border-bottom: 1px solid var(--surface-alt);
+  color: var(--text);
+}
+
+.autocomplete-item:last-child {
+  border-bottom: none;
+}
+
+.autocomplete-item:hover {
+  background: var(--primary-soft);
+}
+
+.autocomplete-item strong {
+  display: block;
+  font-size: 0.86rem;
+}
+
+.autocomplete-item span {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ==================== STATION SEARCH CARD ==================== */
 .search-card {

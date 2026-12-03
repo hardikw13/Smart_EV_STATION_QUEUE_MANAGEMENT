@@ -21,6 +21,7 @@
 
   let leafletMap = null;
   let leafletLayerGroup = null;
+  let leafletMarkersById = {};
 
   const state = {
     meta: {
@@ -49,7 +50,10 @@
       end: "",
       nearbyCoords: null,
       startCoords: null,
-      endCoords: null
+      endCoords: null,
+      routeInfo: null,
+      routeStations: [],
+      selectedResultId: null
     }
   };
 
@@ -158,7 +162,11 @@
   function getSearchedStations() {
     if (!state.search.hasSearched) return [];
     const modelStation = getModelStation();
-    return modelStation ? [modelStation] : [];
+    const list = modelStation ? [modelStation] : [];
+    if (state.search.mode === "journey" && Array.isArray(state.search.routeStations)) {
+      return list.concat(state.search.routeStations);
+    }
+    return list;
   }
 
   function isAppEntered() {
@@ -371,6 +379,51 @@
       showToast("ESP32 station status refreshed");
     });
 
+    let pickedStartCoords = null;
+    let pickedEndCoords = null;
+
+    const applyMyLocationToStart = async () => {
+      const startInput = document.getElementById("journeyStartInput");
+      const gpsBtn = document.getElementById("fillStartGpsBtn");
+      clearSearchError();
+      if (gpsBtn) {
+        gpsBtn.disabled = true;
+        gpsBtn.textContent = "Locating...";
+      }
+      const coords = state.location.coords || (await requestUserLocation(true));
+      if (gpsBtn) {
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = "Use My Current Location";
+      }
+      if (coords) {
+        pickedStartCoords = { lat: coords.lat, lng: coords.lng };
+        startInput.value = `My Location (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+      } else {
+        pickedStartCoords = null;
+        startInput.value = "My Current Location";
+      }
+    };
+
+    bindPlaceAutocomplete(
+      "journeyStartInput",
+      "journeyStartSuggestions",
+      (item) => {
+        pickedStartCoords = { lat: item.lat, lng: item.lng };
+        clearSearchError();
+      },
+      () => {
+        pickedStartCoords = null;
+      },
+      applyMyLocationToStart
+    );
+
+    bindPlaceAutocomplete("journeyEndInput", "journeyEndSuggestions", (item) => {
+      pickedEndCoords = { lat: item.lat, lng: item.lng };
+      clearSearchError();
+    }, () => {
+      pickedEndCoords = null;
+    });
+
     document.getElementById("searchNearbyBtn").addEventListener("click", async () => {
       const nearbyInput = document.getElementById("nearbyLocationInput");
       const query = nearbyInput.value.trim();
@@ -406,7 +459,10 @@
         end: "",
         nearbyCoords,
         startCoords: null,
-        endCoords: null
+        endCoords: null,
+        routeInfo: null,
+        routeStations: [],
+        selectedResultId: modelStation ? modelStation.id : null
       };
 
       renderStationsSection();
@@ -429,6 +485,7 @@
       }
 
       clearSearchError();
+      hideAllAutocompletes();
       const modelStation = getModelStation();
       if (modelStation) {
         state.selectedStationId = modelStation.id;
@@ -436,17 +493,24 @@
 
       const btn = document.getElementById("searchJourneyBtn");
       btn.disabled = true;
-      btn.textContent = "Searching...";
+      btn.textContent = "Finding Route & Stations...";
 
       const base = state.location.coords || getBaseCenterCoords(modelStation);
       const isStartMyLoc = /^my (current )?location/i.test(start);
       const [geoStart, geoEnd] = await Promise.all([
-        isStartMyLoc && state.location.coords ? Promise.resolve(state.location.coords) : geocodePlace(start),
-        geocodePlace(end)
+        pickedStartCoords
+          ? Promise.resolve(pickedStartCoords)
+          : isStartMyLoc && state.location.coords
+            ? Promise.resolve(state.location.coords)
+            : geocodePlace(start),
+        pickedEndCoords ? Promise.resolve(pickedEndCoords) : geocodePlace(end)
       ]);
 
       const startCoords = geoStart || { lat: base.lat - 0.015, lng: base.lng - 0.018 };
       const endCoords = geoEnd || { lat: base.lat + 0.018, lng: base.lng + 0.022 };
+
+      const routeInfo = await fetchDrivingRoute(startCoords, endCoords);
+      const routeStations = await fetchEvStationsAlongRoute(routeInfo.coordinates);
 
       btn.disabled = false;
       btn.textContent = "Search Along Journey";
@@ -459,28 +523,49 @@
         end,
         nearbyCoords: null,
         startCoords,
-        endCoords
+        endCoords,
+        routeInfo,
+        routeStations,
+        selectedResultId: modelStation ? modelStation.id : null
       };
 
       renderStationsSection();
       renderDashboard();
-      showToast("Found 1 ESP32 model station on your journey");
+      const totalCount = (modelStation ? 1 : 0) + routeStations.length;
+      showToast(`Route ready: ${totalCount} EV station${totalCount === 1 ? "" : "s"} found on path`);
     });
 
     document.getElementById("fillStartGpsBtn").addEventListener("click", () => {
-      const startInput = document.getElementById("journeyStartInput");
-      if (state.location.coords) {
-        startInput.value = `My Location (${state.location.coords.lat}, ${state.location.coords.lng})`;
-      } else {
-        startInput.value = "My Current Location";
-        requestUserLocation(true);
-      }
-      clearSearchError();
+      applyMyLocationToStart();
     });
 
     document.getElementById("resetSearchBtn").addEventListener("click", () => {
       resetStationSearch();
     });
+
+    const fullscreenBtn = document.getElementById("toggleMapFullscreenBtn");
+    const mapCard = document.querySelector("#section-stations .map-card");
+    const setMapFullscreen = (enable) => {
+      if (!mapCard || !fullscreenBtn) return;
+      mapCard.classList.toggle("map-fullscreen", enable);
+      document.body.style.overflow = enable ? "hidden" : "";
+      fullscreenBtn.textContent = enable ? "Exit Full Screen" : "Full Screen";
+      setTimeout(() => {
+        if (leafletMap) leafletMap.invalidateSize();
+      }, 120);
+    };
+
+    if (fullscreenBtn && mapCard) {
+      fullscreenBtn.addEventListener("click", () => {
+        const isFull = mapCard.classList.contains("map-fullscreen");
+        setMapFullscreen(!isFull);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && mapCard.classList.contains("map-fullscreen")) {
+          setMapFullscreen(false);
+        }
+      });
+    }
   }
 
   function resetStationSearch() {
@@ -492,8 +577,12 @@
       end: "",
       nearbyCoords: null,
       startCoords: null,
-      endCoords: null
+      endCoords: null,
+      routeInfo: null,
+      routeStations: [],
+      selectedResultId: null
     };
+    hideAllAutocompletes();
     const nearbyInput = document.getElementById("nearbyLocationInput");
     const startInput = document.getElementById("journeyStartInput");
     const endInput = document.getElementById("journeyEndInput");
@@ -676,7 +765,12 @@
     if (state.search.hasSearched) {
       bar.classList.add("granted");
       if (state.search.mode === "journey") {
-        text.textContent = `Showing 1 ESP32 model station along journey: ${state.search.start} → ${state.search.end}`;
+        const routeStats =
+          state.search.routeInfo && state.search.routeInfo.distanceKm != null
+            ? ` (${state.search.routeInfo.distanceKm} km • ~${state.search.routeInfo.durationMin} min)`
+            : "";
+        const totalOnPath = 1 + (state.search.routeStations ? state.search.routeStations.length : 0);
+        text.textContent = `Route: ${state.search.start} → ${state.search.end}${routeStats} • ${totalOnPath} EV station${totalOnPath === 1 ? "" : "s"} on path.`;
       } else {
         const areaText = state.search.nearbyQuery
           ? `near "${state.search.nearbyQuery}"`
@@ -750,6 +844,8 @@
       return;
     }
 
+    const activeId = state.search.selectedResultId || (station ? station.id : null);
+    const activeItem = results.find((r) => r.id === activeId) || station;
     const isDemo = Boolean(state.meta.isDemo || station.isDemo);
     const matchContext =
       state.search.mode === "journey"
@@ -758,66 +854,130 @@
           ? `Nearby area: ${escapeHtml(state.search.nearbyQuery)}`
           : "Nearby current location";
 
-    detailCard.innerHTML = `
-      <div class="card-header">
-        <div>
-          <h3>${escapeHtml(station.name)}</h3>
+    if (activeItem && activeItem.isOsm) {
+      detailCard.innerHTML = `
+        <div class="card-header">
+          <div>
+            <h3>${escapeHtml(activeItem.name)}</h3>
+          </div>
+          <span class="badge badge-info">OpenStreetMap EV</span>
         </div>
-        <span class="badge ${station.availableBays > 0 ? "badge-available" : "badge-occupied"}">
-          ${station.availableBays} / ${station.totalBays} Available
-        </span>
-      </div>
-      <div class="card-body">
-        <p class="muted small-note">${escapeHtml(station.location)}</p>
-        <p class="small-note"><strong>Match:</strong> ${matchContext}</p>
-        <div class="station-detail-grid">
-          <div class="detail-chip">
-            <span>Available Bays</span>
-            <strong>${station.availableBays} of ${station.totalBays}</strong>
+        <div class="card-body">
+          <p class="muted small-note">${escapeHtml(activeItem.address || "Public EV Charging Station along route")}</p>
+          <p class="small-note"><strong>Match:</strong> ${matchContext}</p>
+          <div class="station-detail-grid">
+            <div class="detail-chip">
+              <span>Operator</span>
+              <strong>${escapeHtml(activeItem.operator || "Public / Listed on OSM")}</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Capacity / Sockets</span>
+              <strong>${escapeHtml(activeItem.capacity || "Not specified")}</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Distance from Path</span>
+              <strong>${activeItem.routeDistKm != null ? `${activeItem.routeDistKm.toFixed(1)} km` : "On route"}</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Coordinates</span>
+              <strong>${activeItem.lat.toFixed(4)}, ${activeItem.lng.toFixed(4)}</strong>
+            </div>
           </div>
-          <div class="detail-chip">
-            <span>Occupied Bays</span>
-            <strong>${station.occupiedBays} of ${station.totalBays}</strong>
-          </div>
-          <div class="detail-chip">
-            <span>Vehicles in Queue</span>
-            <strong>${station.queueCount} waiting</strong>
-          </div>
-          <div class="detail-chip">
-            <span>Estimated Wait</span>
-            <strong>${escapeHtml(station.waitLabel)}</strong>
-          </div>
+          <a class="btn btn-outline btn-sm" style="margin-top: 12px; text-decoration: none;"
+             href="https://www.openstreetmap.org/?mlat=${activeItem.lat}&mlon=${activeItem.lng}#map=16/${activeItem.lat}/${activeItem.lng}"
+             target="_blank" rel="noopener noreferrer">
+            View on OpenStreetMap &rarr;
+          </a>
         </div>
-        <p class="tiny-note muted" style="margin-top: 12px;">
-          Source: ${isDemo ? "Demo Snapshot (Awaiting ESP32)" : "Live ESP32 Sensor Feed"} &bull; Updated: ${escapeHtml(state.meta.lastUpdated || "--")}
-        </p>
-        <button class="btn btn-primary btn-sm" id="selectStationDashboardBtn" style="margin-top: 8px;">
-          Open Station on Dashboard
-        </button>
-      </div>
-    `;
+      `;
+    } else {
+      detailCard.innerHTML = `
+        <div class="card-header">
+          <div>
+            <h3>${escapeHtml(station.name)}</h3>
+          </div>
+          <span class="badge ${station.availableBays > 0 ? "badge-available" : "badge-occupied"}">
+            ${station.availableBays} / ${station.totalBays} Available
+          </span>
+        </div>
+        <div class="card-body">
+          <p class="muted small-note">${escapeHtml(station.location)}</p>
+          <p class="small-note"><strong>Match:</strong> ${matchContext}</p>
+          <div class="station-detail-grid">
+            <div class="detail-chip">
+              <span>Available Bays</span>
+              <strong>${station.availableBays} of ${station.totalBays}</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Occupied Bays</span>
+              <strong>${station.occupiedBays} of ${station.totalBays}</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Vehicles in Queue</span>
+              <strong>${station.queueCount} waiting</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Estimated Wait</span>
+              <strong>${escapeHtml(station.waitLabel)}</strong>
+            </div>
+          </div>
+          <p class="tiny-note muted" style="margin-top: 12px;">
+            Source: ${isDemo ? "Demo Snapshot (Awaiting ESP32)" : "Live ESP32 Sensor Feed"} &bull; Updated: ${escapeHtml(state.meta.lastUpdated || "--")}
+          </p>
+          <button class="btn btn-primary btn-sm" id="selectStationDashboardBtn" style="margin-top: 8px;">
+            Open Station on Dashboard
+          </button>
+        </div>
+      `;
 
-    document.getElementById("selectStationDashboardBtn").addEventListener("click", () => {
-      switchSection("dashboard");
-    });
+      document.getElementById("selectStationDashboardBtn").addEventListener("click", () => {
+        switchSection("dashboard");
+      });
+    }
 
-    // Strictly 1 station shown after search (ESP32 model station)
-    countBadge.textContent = "1 ESP32 Station";
+    countBadge.textContent =
+      state.search.mode === "journey"
+        ? `${results.length} on Path`
+        : "1 ESP32 Station";
     listEl.innerHTML = "";
 
-    const item = document.createElement("div");
-    item.className = "station-list-item selected";
-    item.innerHTML = `
-      <div>
-        <strong>${escapeHtml(station.name)}</strong>
-        <div class="queue-sub">ESP32 Model &bull; ${station.queueCount} in queue &bull; ${escapeHtml(station.waitLabel)}</div>
-      </div>
-      <span class="badge ${station.availableBays > 0 ? "badge-available" : "badge-occupied"}">
-        ${station.availableBays}/${station.totalBays} Free
-      </span>
-    `;
-    item.addEventListener("click", () => selectStation(station.id));
-    listEl.appendChild(item);
+    results.forEach((r) => {
+      const isSelected = r.id === activeItem.id;
+      const item = document.createElement("div");
+      item.className = `station-list-item ${isSelected ? "selected" : ""}`;
+      if (r.isOsm) {
+        item.innerHTML = `
+          <div>
+            <strong>${escapeHtml(r.name)}</strong>
+            <div class="queue-sub">OSM Public EV${r.operator ? ` &bull; ${escapeHtml(r.operator)}` : ""}${r.routeDistKm != null ? ` &bull; ${r.routeDistKm.toFixed(1)} km from path` : ""}</div>
+          </div>
+          <span class="badge badge-info">On Path</span>
+        `;
+      } else {
+        item.innerHTML = `
+          <div>
+            <strong>${escapeHtml(r.name)}</strong>
+            <div class="queue-sub">ESP32 Model &bull; ${r.queueCount} in queue &bull; ${escapeHtml(r.waitLabel)}</div>
+          </div>
+          <span class="badge ${r.availableBays > 0 ? "badge-available" : "badge-occupied"}">
+            ${r.availableBays}/${r.totalBays} Free
+          </span>
+        `;
+      }
+      item.addEventListener("click", () => {
+        state.search.selectedResultId = r.id;
+        if (!r.isOsm) {
+          state.selectedStationId = r.id;
+        }
+        renderStationsSection();
+        const marker = leafletMarkersById[r.id];
+        if (marker && leafletMap) {
+          leafletMap.panTo(marker.getLatLng());
+          marker.openPopup();
+        }
+      });
+      listEl.appendChild(item);
+    });
 
     renderFallbackMap();
   }
@@ -843,28 +1003,253 @@
     return { lat: 28.6139, lng: 77.2090 };
   }
 
-  async function geocodePlace(query) {
+  async function searchNominatim(query, limit = 5) {
     const clean = String(query || "").trim();
-    if (!clean) return null;
+    if (!clean) return [];
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(clean)}`;
+      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=${limit}&q=${encodeURIComponent(clean)}`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
-      if (!res.ok) return null;
+      if (!res.ok) return [];
       const items = await res.json();
-      if (Array.isArray(items) && items.length > 0) {
+      if (!Array.isArray(items)) return [];
+      return items.map((item) => {
+        const parts = String(item.display_name || "").split(",");
         return {
-          lat: Number(items[0].lat),
-          lng: Number(items[0].lon)
+          shortName: parts.slice(0, 2).join(",").trim() || item.display_name,
+          displayName: item.display_name,
+          lat: Number(item.lat),
+          lng: Number(item.lon)
+        };
+      });
+    } catch {
+      clearTimeout(timer);
+    }
+    return [];
+  }
+
+  async function geocodePlace(query) {
+    const results = await searchNominatim(query, 1);
+    if (results.length > 0) {
+      return { lat: results[0].lat, lng: results[0].lng };
+    }
+    return null;
+  }
+
+  function hideAllAutocompletes() {
+    document.querySelectorAll(".autocomplete-list").forEach((el) => {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+    });
+  }
+
+  function bindPlaceAutocomplete(inputId, listId, onSelect, onManualEdit, onUseCurrentLocation = null) {
+    const input = document.getElementById(inputId);
+    const list = document.getElementById(listId);
+    if (!input || !list) return;
+
+    let debounceTimer = null;
+
+    const prependCurrentLocationOption = () => {
+      if (!onUseCurrentLocation) return;
+      const gpsRow = document.createElement("div");
+      gpsRow.className = "autocomplete-item";
+      gpsRow.innerHTML = `<strong>📍 Use My Current Location</strong><span>${
+        state.location.coords
+          ? `${state.location.coords.lat.toFixed(4)}, ${state.location.coords.lng.toFixed(4)}`
+          : "Detect via browser GPS"
+      }</span>`;
+      gpsRow.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        list.classList.add("hidden");
+        list.innerHTML = "";
+        onUseCurrentLocation();
+      });
+      list.appendChild(gpsRow);
+    };
+
+    input.addEventListener("focus", () => {
+      if (onUseCurrentLocation && !input.value.trim()) {
+        list.innerHTML = "";
+        prependCurrentLocationOption();
+        list.classList.remove("hidden");
+      }
+    });
+
+    input.addEventListener("input", () => {
+      if (onManualEdit) onManualEdit();
+      clearTimeout(debounceTimer);
+      const q = input.value.trim();
+      if (q.length < 3) {
+        list.innerHTML = "";
+        if (onUseCurrentLocation && q.length === 0) {
+          prependCurrentLocationOption();
+          list.classList.remove("hidden");
+        } else {
+          list.classList.add("hidden");
+        }
+        return;
+      }
+
+      debounceTimer = setTimeout(async () => {
+        const items = await searchNominatim(q, 5);
+        if (input.value.trim() !== q) return;
+        list.innerHTML = "";
+        prependCurrentLocationOption();
+        if (items.length === 0 && !onUseCurrentLocation) {
+          list.classList.add("hidden");
+          return;
+        }
+        items.forEach((item) => {
+          const row = document.createElement("div");
+          row.className = "autocomplete-item";
+          row.innerHTML = `<strong>${escapeHtml(item.shortName)}</strong><span>${escapeHtml(item.displayName)}</span>`;
+          row.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            input.value = item.shortName;
+            list.classList.add("hidden");
+            list.innerHTML = "";
+            if (onSelect) onSelect(item);
+          });
+          list.appendChild(row);
+        });
+        list.classList.remove("hidden");
+      }, 320);
+    });
+
+    input.addEventListener("blur", () => {
+      setTimeout(() => {
+        list.classList.add("hidden");
+      }, 180);
+    });
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  async function fetchDrivingRoute(startCoords, endCoords) {
+    const fallback = {
+      coordinates: [
+        [startCoords.lat, startCoords.lng],
+        [endCoords.lat, endCoords.lng]
+      ],
+      distanceKm: Number(haversineKm(startCoords.lat, startCoords.lng, endCoords.lat, endCoords.lng).toFixed(1)),
+      durationMin: null
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = `https://router.project-osrm.org/route/v1/driving/${startCoords.lng},${startCoords.lat};${endCoords.lng},${endCoords.lat}?overview=full&geometries=geojson`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return fallback;
+      const data = await res.json();
+      if (data && data.code === "Ok" && Array.isArray(data.routes) && data.routes.length > 0) {
+        const route = data.routes[0];
+        const coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+        return {
+          coordinates: coords.length >= 2 ? coords : fallback.coordinates,
+          distanceKm: Number((route.distance / 1000).toFixed(1)),
+          durationMin: Math.max(1, Math.round(route.duration / 60))
         };
       }
     } catch {
       clearTimeout(timer);
     }
-    return null;
+    return fallback;
+  }
+
+  async function fetchEvStationsAlongRoute(routeCoords) {
+    if (!Array.isArray(routeCoords) || routeCoords.length === 0) return [];
+
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    routeCoords.forEach(([lat, lng]) => {
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+    });
+
+    const pad = 0.03; // ~3 km corridor padding
+    const bbox = `${(minLat - pad).toFixed(5)},${(minLng - pad).toFixed(5)},${(maxLat + pad).toFixed(5)},${(maxLng + pad).toFixed(5)}`;
+    const query = `[out:json][timeout:10];(node["amenity"="charging_station"](${bbox});way["amenity"="charging_station"](${bbox}););out center 80;`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch("https://overpass-api.de/api/interpreter", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) return [];
+      const data = await res.json();
+      if (!data || !Array.isArray(data.elements)) return [];
+
+      // Sample up to 60 points along route for fast distance-to-path check
+      const step = Math.max(1, Math.floor(routeCoords.length / 60));
+      const sampled = routeCoords.filter((_, idx) => idx % step === 0);
+      sampled.push(routeCoords[routeCoords.length - 1]);
+
+      const onPath = [];
+      data.elements.forEach((el) => {
+        const lat = el.lat != null ? el.lat : el.center && el.center.lat;
+        const lng = el.lon != null ? el.lon : el.center && el.center.lon;
+        if (typeof lat !== "number" || typeof lng !== "number") return;
+
+        let minDist = Infinity;
+        let closestIdx = 0;
+        sampled.forEach(([rLat, rLng], idx) => {
+          const d = haversineKm(lat, lng, rLat, rLng);
+          if (d < minDist) {
+            minDist = d;
+            closestIdx = idx;
+          }
+        });
+
+        if (minDist <= 3.5) {
+          const tags = el.tags || {};
+          const addrParts = [tags["addr:street"], tags["addr:city"]].filter(Boolean);
+          onPath.push({
+            id: `osm-${el.type}-${el.id}`,
+            isOsm: true,
+            name: tags.name || tags.operator || "Public EV Charging Station",
+            operator: tags.operator || tags.network || "",
+            address: addrParts.join(", ") || tags["addr:full"] || "",
+            capacity: tags.capacity ? `${tags.capacity} bays` : tags["socket:type2"] ? "Type 2" : "",
+            lat,
+            lng,
+            routeDistKm: minDist,
+            routeOrder: closestIdx
+          });
+        }
+      });
+
+      onPath.sort((a, b) => a.routeOrder - b.routeOrder || a.routeDistKm - b.routeDistKm);
+      return onPath.slice(0, 20);
+    } catch {
+      clearTimeout(timer);
+    }
+    return [];
   }
 
   function createPinIcon(bgColor, text, borderColor = "#ffffff") {
@@ -910,6 +1295,7 @@
   function renderLeafletMap() {
     const L = window.L;
     leafletLayerGroup.clearLayers();
+    leafletMarkersById = {};
 
     const visibleStations = getSearchedStations();
     const userCoords = state.location.coords;
@@ -937,19 +1323,25 @@
     if (state.search.mode === "journey" && state.search.startCoords && state.search.endCoords) {
       const sPt = state.search.startCoords;
       const ePt = state.search.endCoords;
-      stationCoords = {
-        lat: (sPt.lat + ePt.lat) / 2,
-        lng: (sPt.lng + ePt.lng) / 2
-      };
+      const routeCoords =
+        state.search.routeInfo && Array.isArray(state.search.routeInfo.coordinates)
+          ? state.search.routeInfo.coordinates
+          : [
+              [sPt.lat, sPt.lng],
+              [ePt.lat, ePt.lng]
+            ];
 
-      L.polyline(
-        [
-          [sPt.lat, sPt.lng],
-          [stationCoords.lat, stationCoords.lng],
-          [ePt.lat, ePt.lng]
-        ],
-        { color: "#2563eb", weight: 4, dashArray: "8 6", opacity: 0.85 }
-      ).addTo(leafletLayerGroup);
+      const midPt = routeCoords[Math.floor(routeCoords.length / 2)] || [
+        (sPt.lat + ePt.lat) / 2,
+        (sPt.lng + ePt.lng) / 2
+      ];
+      stationCoords = { lat: midPt[0], lng: midPt[1] };
+
+      L.polyline(routeCoords, {
+        color: "#2563eb",
+        weight: 5,
+        opacity: 0.85
+      }).addTo(leafletLayerGroup);
 
       L.marker([sPt.lat, sPt.lng], { icon: createPinIcon("#2563eb", "A") })
         .bindPopup(`<strong>Start:</strong> ${escapeHtml(state.search.start)}`)
@@ -959,7 +1351,32 @@
         .bindPopup(`<strong>End:</strong> ${escapeHtml(state.search.end)}`)
         .addTo(leafletLayerGroup);
 
-      bounds.push([sPt.lat, sPt.lng], [ePt.lat, ePt.lng]);
+      routeCoords.forEach((pt) => bounds.push(pt));
+
+      // Plot all public EV stations found along the route (OpenStreetMap)
+      if (Array.isArray(state.search.routeStations)) {
+        state.search.routeStations.forEach((osmStn) => {
+          const osmPopup = `
+            <div style="min-width:160px;">
+              <strong>${escapeHtml(osmStn.name)}</strong><br/>
+              ${osmStn.operator ? `<span>Operator: ${escapeHtml(osmStn.operator)}</span><br/>` : ""}
+              ${osmStn.capacity ? `<span>Capacity: ${escapeHtml(osmStn.capacity)}</span><br/>` : ""}
+              <small style="color:#0d9488;font-weight:700;">OpenStreetMap EV Station</small>
+            </div>
+          `;
+          const m = L.marker([osmStn.lat, osmStn.lng], {
+            icon: createPinIcon("#0d9488", "⚡")
+          })
+            .bindPopup(osmPopup)
+            .addTo(leafletLayerGroup);
+          m.on("click", () => {
+            state.search.selectedResultId = osmStn.id;
+            renderStationsSection();
+          });
+          leafletMarkersById[osmStn.id] = m;
+          bounds.push([osmStn.lat, osmStn.lng]);
+        });
+      }
     } else {
       const origin = state.search.nearbyCoords || userCoords || getBaseCenterCoords(station);
       stationCoords = {
@@ -1005,10 +1422,14 @@
       .bindPopup(popupHtml)
       .addTo(leafletLayerGroup);
 
+    leafletMarkersById[station.id] = stnMarker;
     stnMarker.on("click", () => {
       state.selectedStationId = station.id;
+      state.search.selectedResultId = station.id;
     });
-    stnMarker.openPopup();
+    if (!state.search.selectedResultId || state.search.selectedResultId === station.id) {
+      stnMarker.openPopup();
+    }
 
     if (bounds.length >= 2) {
       leafletMap.fitBounds(bounds, { padding: [45, 45], maxZoom: 15 });
