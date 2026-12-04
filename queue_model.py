@@ -135,3 +135,62 @@ def estimate_wait_time(
         "waitMinutes": wait_minutes,
         "waitLabel": f"Approx. {wait_minutes} min",
     }
+
+
+def estimate_personal_wait_time(
+    vehicles_ahead: int,
+    available_bays: int,
+    occupied_bays: int = None,
+    arrival_rate: float = 3.0,
+    service_rate: float = 2.0,
+    avg_service_minutes: float = None,
+) -> dict:
+    """
+    Estimate personal waiting time (in minutes) for an authenticated user
+    at a specific position in the shared 2-bay M/M/2 queue.
+
+    Depends ONLY on:
+      - vehicles_ahead (never vehicles behind the user)
+      - available_bays and occupied_bays (2-bay M/M/2 servers)
+      - average charging service time / service_rate and arrival_rate
+    """
+    c = SERVERS
+    avail = max(0, min(c, int(available_bays)))
+    occ = max(0, int(occupied_bays)) if occupied_bays is not None else max(0, c - avail)
+    ahead = max(0, int(vehicles_ahead))
+    lam = max(0.01, float(arrival_rate or 0.01))
+    if avg_service_minutes is not None and float(avg_service_minutes) > 0:
+        mu = 60.0 / float(avg_service_minutes)
+    else:
+        mu = max(0.01, float(service_rate or 0.01))
+
+    rho = lam / (c * mu)
+
+    if ahead < avail:
+        return {
+            "servers": c,
+            "vehiclesAhead": ahead,
+            "availableBays": avail,
+            "occupiedBays": occ,
+            "arrivalRate": round(lam, 3),
+            "serviceRate": round(mu, 3),
+            "utilization": round(rho, 3),
+            "waitMinutes": 0,
+            "waitLabel": "No wait",
+        }
+
+    remaining_ahead = ahead - avail
+    active_bays = min(c, max(1, occ + avail))
+    wait_minutes = max(1, round(((remaining_ahead + 1) / (active_bays * mu)) * 60.0))
+
+    return {
+        "servers": c,
+        "vehiclesAhead": ahead,
+        "availableBays": avail,
+        "occupiedBays": occ,
+        "arrivalRate": round(lam, 3),
+        "serviceRate": round(mu, 3),
+        "utilization": round(rho, 3),
+        "waitMinutes": wait_minutes,
+        "waitLabel": f"Approx. {format_duration(wait_minutes)}",
+    }

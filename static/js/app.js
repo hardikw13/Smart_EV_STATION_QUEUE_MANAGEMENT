@@ -24,6 +24,10 @@
   let leafletMap = null;
   let leafletLayerGroup = null;
   let leafletMarkersById = {};
+  let activeSensorUnsubscribe = null;
+  let activeQueueUnsubscribe = null;
+  let activeBaySessionsUnsubscribe = null;
+  let activeQueueStationId = null;
 
   const state = {
     meta: {
@@ -36,6 +40,9 @@
     },
     stations: [],
     selectedStationId: "stn-1",
+    queueEntries: {},
+    baySessions: {},
+    personalQueue: null,
     activeSection: "auth",
     user: loadSavedUser(),
     isGuest: loadGuestMode(),
@@ -70,6 +77,7 @@
     bindAuthHandlers();
     bindStationHandlers();
     bindCarEstimatorHandlers();
+    bindPersonalQueueHandlers();
     bindModalHandlers();
 
     // User flow: after login/guest, open station search + map directly
@@ -89,12 +97,14 @@
         if (state.activeSection === "auth") {
           switchSection("stations");
         }
+        renderDashboard();
         renderProfileSection();
       } else if (!state.isGuest && state.user) {
         saveUser(null);
         if (state.activeSection !== "auth") {
           switchSection("auth");
         }
+        renderDashboard();
         renderProfileSection();
       }
     });
@@ -103,10 +113,11 @@
       hydrateSelectedCarFromUser(state.user);
     }
 
+    startRealtimeSubscriptions();
     loadAppState();
-    // Automatically refresh station data every 3 seconds
+    // Polling fallback when Firebase realtime subscription is not active
     setInterval(() => {
-      if (!document.hidden) {
+      if (!document.hidden && !activeSensorUnsubscribe) {
         loadAppState();
       }
     }, 3000);
@@ -298,6 +309,11 @@
         state.selectedStationId = state.stations[0].id;
       }
 
+      const activeStation = getSelectedStation();
+      if (activeStation) {
+        syncQueueSubscription(activeStation.id);
+      }
+
       renderAll();
 
     } catch (error) {
@@ -307,17 +323,133 @@
     }
   }
 
+  function startRealtimeSubscriptions() {
+    if (
+      window.FirebaseSensorService &&
+      typeof window.FirebaseSensorService.isFirebaseConfigured === "function" &&
+      window.FirebaseSensorService.isFirebaseConfigured()
+    ) {
+      if (activeSensorUnsubscribe) {
+        activeSensorUnsubscribe();
+      }
+      activeSensorUnsubscribe = window.FirebaseSensorService.subscribeToSensors((data) => {
+        if (!data || !Array.isArray(data.stations) || data.stations.length === 0) return;
+        state.meta = data.meta || state.meta;
+        state.stations = data.stations;
+        if (!state.stations.some((s) => s.id === state.selectedStationId)) {
+          state.selectedStationId = state.stations[0].id;
+        }
+        const selected = getSelectedStation();
+        if (selected) {
+          syncQueueSubscription(selected.id);
+        }
+        renderDataSourceBanner();
+        renderDashboard();
+        renderStationsSection();
+        renderProfileSection();
+      });
+
+      syncQueueSubscription("station_01");
+    }
+  }
+
+  function syncQueueSubscription(stationId) {
+    if (!stationId) return;
+    if (activeQueueStationId === stationId && activeQueueUnsubscribe) {
+      return;
+    }
+    if (activeQueueUnsubscribe) {
+      activeQueueUnsubscribe();
+      activeQueueUnsubscribe = null;
+    }
+    if (activeBaySessionsUnsubscribe) {
+      activeBaySessionsUnsubscribe();
+      activeBaySessionsUnsubscribe = null;
+    }
+    activeQueueStationId = stationId;
+
+    if (
+      window.FirebaseSensorService &&
+      typeof window.FirebaseSensorService.subscribeToStationQueue === "function"
+    ) {
+      activeQueueUnsubscribe = window.FirebaseSensorService.subscribeToStationQueue(
+        stationId,
+        (entriesMap) => {
+          state.queueEntries = entriesMap || {};
+          renderDashboard();
+          renderStationsSection();
+        }
+      );
+    }
+
+    if (
+      window.FirebaseSensorService &&
+      typeof window.FirebaseSensorService.subscribeToBaySessions === "function"
+    ) {
+      activeBaySessionsUnsubscribe = window.FirebaseSensorService.subscribeToBaySessions(
+        stationId,
+        (baySessionsMap) => {
+          state.baySessions = baySessionsMap || {};
+          const currentStn = getSelectedStation();
+          if (currentStn && typeof window.FirebaseSensorService.syncClearedAwaitingBays === "function") {
+            const merged = window.FirebaseSensorService.mergeStationBayStates(
+              currentStn,
+              state.baySessions,
+              state.user && state.user.uid
+            );
+            window.FirebaseSensorService.syncClearedAwaitingBays(
+              stationId,
+              merged,
+              state.baySessions
+            );
+          }
+          renderDashboard();
+          renderStationsSection();
+        }
+      );
+    }
+  }
+
 
   function getSelectedStation() {
     return state.stations.find((s) => s.id === state.selectedStationId) || state.stations[0];
   }
 
   function getModelStation() {
-    return (
+    const base =
       state.stations.find((s) => s.isModelStation || s.id === "stn-1") ||
       state.stations[0] ||
-      null
+      null;
+    if (!base) return null;
+
+    const currentUid = state.user && state.user.uid ? state.user.uid : null;
+    const merged = window.FirebaseSensorService.mergeStationBayStates(
+      base,
+      state.baySessions,
+      currentUid
     );
+    const pq = window.FirebaseSensorService.computePersonalQueueState(
+      state.queueEntries,
+      currentUid,
+      merged,
+      state.carSession.chargingEstimate
+    );
+    const hasFirebaseQueue =
+      state.queueEntries && Object.keys(state.queueEntries).length > 0;
+    const queueCount = hasFirebaseQueue ? pq.totalWaitingCount : merged.queueCount;
+    const waitInfo = window.QueueModel.estimateWaitTime({
+      availableBays: merged.availableBays,
+      queueCount,
+      arrivalRate: merged.arrivalRate,
+      serviceRate: merged.serviceRate
+    });
+
+    return {
+      ...merged,
+      queueCount,
+      waitMinutes: waitInfo.waitMinutes,
+      waitLabel: waitInfo.waitLabel
+    };
   }
 
   function getSearchedStations() {
@@ -446,8 +578,25 @@
   }
 
   function renderDashboard() {
-    const station = getSelectedStation();
-    if (!station) return;
+    const rawStation = getSelectedStation();
+    if (!rawStation) return;
+
+    syncQueueSubscription(rawStation.id);
+
+    const currentUid = state.user && state.user.uid ? state.user.uid : null;
+    const station = window.FirebaseSensorService.mergeStationBayStates(
+      rawStation,
+      state.baySessions,
+      currentUid
+    );
+
+    if (typeof window.FirebaseSensorService.syncClearedAwaitingBays === "function") {
+      window.FirebaseSensorService.syncClearedAwaitingBays(
+        station.id,
+        station,
+        state.baySessions
+      );
+    }
 
     const isDemo = Boolean(state.meta.isDemo || station.isDemo);
     document.getElementById("dashboardStationTitle").textContent = station.name;
@@ -455,25 +604,120 @@
     document.getElementById("dashboardStationSubtitle").textContent =
       `${station.totalBays} Charging Bays • Last updated: ${state.meta.lastUpdated || "--"}`;
 
+    const personalQueue = window.FirebaseSensorService.computePersonalQueueState(
+      state.queueEntries,
+      currentUid,
+      station,
+      state.carSession.chargingEstimate
+    );
+    state.personalQueue = personalQueue;
+
     const sessionTimes = window.QueueModel.estimateSessionTimes({
       availableBays: station.availableBays,
-      queueCount: station.queueCount,
+      queueCount: personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : 0,
       arrivalRate: station.arrivalRate,
       stationServiceRate: station.serviceRate,
       chargingEstimate: state.carSession.chargingEstimate
     });
 
+    const hasBackendWait =
+      hybridPredictionState &&
+      hybridPredictionState.lastData &&
+      hybridPredictionState.lastData.final_wait_minutes != null;
+    const backendWaitMinutes = hasBackendWait
+      ? Number(hybridPredictionState.lastData.final_wait_minutes)
+      : null;
+
+    if (personalQueue.status === "waiting") {
+      if (backendWaitMinutes != null) {
+        sessionTimes.waitingMinutes = backendWaitMinutes;
+        sessionTimes.waitingLabel = formatHybridDecimalMinutes(backendWaitMinutes);
+      } else {
+        sessionTimes.waitingMinutes = personalQueue.waitMinutes;
+        sessionTimes.waitingLabel = formatHybridDecimalMinutes(personalQueue.waitMinutes);
+      }
+      sessionTimes.totalMinutes =
+        sessionTimes.waitingMinutes + (sessionTimes.chargingMinutes || 0);
+      sessionTimes.totalLabel = state.carSession.chargingEstimate
+        ? formatHybridDecimalMinutes(sessionTimes.totalMinutes)
+        : sessionTimes.waitingLabel;
+    } else if (personalQueue.status === "charging") {
+      sessionTimes.waitingMinutes = 0;
+      sessionTimes.waitingLabel = "0 min (Charging)";
+      sessionTimes.totalMinutes = sessionTimes.chargingMinutes || 0;
+      sessionTimes.totalLabel = state.carSession.chargingEstimate
+        ? formatHybridDecimalMinutes(sessionTimes.totalMinutes)
+        : "0 min";
+    } else if (backendWaitMinutes != null) {
+      sessionTimes.waitingMinutes = backendWaitMinutes;
+      sessionTimes.waitingLabel = formatHybridDecimalMinutes(backendWaitMinutes);
+      sessionTimes.totalMinutes =
+        backendWaitMinutes + (sessionTimes.chargingMinutes || 0);
+      sessionTimes.totalLabel = state.carSession.chargingEstimate
+        ? formatHybridDecimalMinutes(sessionTimes.totalMinutes)
+        : sessionTimes.waitingLabel;
+    }
+
     document.getElementById("kpiAvailable").textContent = `${station.availableBays} / ${station.totalBays}`;
     document.getElementById("kpiOccupied").textContent = `${station.occupiedBays} / ${station.totalBays}`;
-    document.getElementById("kpiQueueCount").textContent = String(station.queueCount);
-    document.getElementById("kpiWaitTime").textContent = sessionTimes.waitingLabel;
 
-    document.getElementById("summaryQueueCount").textContent =
-      station.queueCount === 1 ? "1 vehicle waiting" : `${station.queueCount} vehicles waiting`;
-    document.getElementById("summaryWaitLabel").textContent = sessionTimes.waitingLabel;
-    document.getElementById("queueMethodBadge").textContent = isDemo ? "Sensor-Detected (Demo)" : "Sensor-Detected";
+    const kpiQueueLabel = document.getElementById("kpiQueueLabel");
+    const kpiWaitLabel = document.getElementById("kpiWaitLabel");
+    if (kpiQueueLabel) kpiQueueLabel.textContent = "Total Waiting Queue";
+    if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
+    document.getElementById("kpiQueueCount").textContent = String(personalQueue.totalWaitingCount);
 
-    // Render 2 Bay Cards (Bay 1 and Bay 2)
+    const effectiveStationQueueCount =
+      personalQueue && personalQueue.totalWaitingCount != null
+        ? (station.availableBays > 0
+            ? Number(personalQueue.totalWaitingCount || 0)
+            : Math.max(Number(station.queueCount || 0), Number(personalQueue.totalWaitingCount || 0)))
+        : Number(station.queueCount || 0);
+    const stationFallbackMm2 = window.QueueModel.estimatePersonalWaitTime({
+      vehiclesAhead: effectiveStationQueueCount,
+      availableBays: station.availableBays,
+      occupiedBays: station.occupiedBays,
+      arrivalRate: station.arrivalRate,
+      serviceRate: station.serviceRate
+    });
+    const unifiedStationWaitLabel =
+      backendWaitMinutes != null
+        ? formatHybridDecimalMinutes(backendWaitMinutes)
+        : formatHybridDecimalMinutes(stationFallbackMm2.waitMinutes);
+
+    if (personalQueue.status === "waiting") {
+      if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
+      const waitDisplay =
+        backendWaitMinutes != null
+          ? formatHybridDecimalMinutes(backendWaitMinutes)
+          : formatHybridDecimalMinutes(personalQueue.waitMinutes);
+      document.getElementById("kpiWaitTime").textContent = waitDisplay;
+      document.getElementById("summaryQueueCount").textContent =
+        `#${personalQueue.queuePosition} (${personalQueue.vehiclesAhead} ahead)`;
+      document.getElementById("summaryWaitLabel").textContent = waitDisplay;
+    } else if (personalQueue.status === "charging") {
+      if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
+      document.getElementById("kpiWaitTime").textContent = "Charging";
+      document.getElementById("summaryQueueCount").textContent = "Charging";
+      document.getElementById("summaryWaitLabel").textContent = "0 min";
+    } else if (personalQueue.status === "completed") {
+      if (kpiWaitLabel) kpiWaitLabel.textContent = "Est. Wait Time";
+      document.getElementById("kpiWaitTime").textContent = unifiedStationWaitLabel;
+      document.getElementById("summaryQueueCount").textContent = "Completed (Last Session)";
+      document.getElementById("summaryWaitLabel").textContent = unifiedStationWaitLabel;
+    } else {
+      if (kpiWaitLabel) kpiWaitLabel.textContent = "Est. Wait Time";
+      document.getElementById("kpiWaitTime").textContent = unifiedStationWaitLabel;
+      document.getElementById("summaryQueueCount").textContent = currentUid ? "Not in Queue" : "Sign in to view";
+      document.getElementById("summaryWaitLabel").textContent = unifiedStationWaitLabel;
+    }
+
+    document.getElementById("queueMethodBadge").textContent = isDemo ? "Live Queue (Demo Mode)" : "Live Shared Queue";
+
+    renderPersonalQueueCard(station, personalQueue, currentUid);
+    refreshHybridPrediction(station, personalQueue);
+
+    // Render 2 Bay Cards (Bay 1 and Bay 2) showing both hardware sensor & software session state
     const baysGrid = document.getElementById("baysGrid");
     baysGrid.innerHTML = "";
 
@@ -495,8 +739,8 @@
         </div>
         <div class="bay-visual">
           <div>
-            <div class="bay-power">${isAvail ? "Ready for Charging" : "Currently in Use"}</div>
-            <div class="bay-connector">${bay.sensorState || (isDemo ? "Demo sensor reading" : "Sensor reading")}</div>
+            <div class="bay-power">${escapeHtml(bay.sessionLabel || (isAvail ? "Ready for Charging" : "Currently in Use"))}</div>
+            <div class="bay-connector">${escapeHtml(bay.sensorNote || bay.sensorState || (isDemo ? "Demo sensor reading" : "Sensor reading"))}</div>
           </div>
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
@@ -517,7 +761,456 @@
     });
 
     renderDashboardStationSummary(station, isDemo);
-    renderSessionTimeBreakdown(station, sessionTimes);
+    renderSessionTimeBreakdown(station, sessionTimes, personalQueue);
+  }
+
+  function bindPersonalQueueHandlers() {
+    const joinBtn = document.getElementById("joinQueueBtn");
+    const startBtn = document.getElementById("startChargingBtn");
+    const completeBtn = document.getElementById("completeChargingBtn");
+    const leaveBtn = document.getElementById("leaveQueueBtn");
+    const guestLoginBtn = document.getElementById("guestQueueLoginBtn");
+
+    if (joinBtn) {
+      joinBtn.addEventListener("click", async () => {
+        const station = getSelectedStation();
+        if (!station) return;
+        clearElementError("personalQueueError");
+
+        const vehicleLabel = state.carSession.selectedCar
+          ? `${state.carSession.selectedCar.manufacturer} ${state.carSession.selectedCar.model}${state.carSession.selectedCar.variant ? ` (${state.carSession.selectedCar.variant})` : ""
+          }`
+          : (state.user && state.user.vehicle) || "EV";
+
+        joinBtn.disabled = true;
+        const origText = joinBtn.textContent;
+        joinBtn.textContent = "Joining...";
+        try {
+          const res = await window.FirebaseSensorService.joinStationQueue(station.id, vehicleLabel);
+          showToast(
+            res.alreadyInQueue
+              ? "You are already in the shared queue"
+              : "Joined the shared charging queue"
+          );
+        } catch (err) {
+          showElementError("personalQueueError", err.message || "Unable to join queue.");
+        } finally {
+          joinBtn.disabled = false;
+          joinBtn.textContent = origText;
+        }
+      });
+    }
+
+    if (startBtn) {
+      startBtn.addEventListener("click", async () => {
+        const rawStation = getSelectedStation();
+        const pq = state.personalQueue;
+        if (!rawStation || !pq || !pq.entryId) return;
+        const mergedStation = window.FirebaseSensorService.mergeStationBayStates(
+          rawStation,
+          state.baySessions,
+          state.user && state.user.uid
+        );
+        clearElementError("personalQueueError");
+        startBtn.disabled = true;
+        const origText = startBtn.textContent;
+        startBtn.textContent = "Starting...";
+        try {
+          const res = await window.FirebaseSensorService.startChargingSession(
+            mergedStation.id,
+            pq.entryId,
+            mergedStation,
+            state.baySessions
+          );
+          if (window.EVApi && typeof window.EVApi.logSessionHistory === "function") {
+            window.EVApi.logSessionHistory({
+              session_key: `${mergedStation.id}:${res.bayId}:${pq.entryId}`,
+              station_id: "station_01",
+              bay_number: res.bayId === "bay1" ? 1 : 2,
+              user_uid: state.user && state.user.uid ? state.user.uid : null,
+              started_at_ms: Date.now(),
+              status: "ACTIVE"
+            }).catch(() => { });
+          }
+          showToast(`Charging started on ${res.bayId === "bay1" ? "Bay 1" : "Bay 2"}`);
+        } catch (err) {
+          showElementError("personalQueueError", err.message || "Could not start charging.");
+        } finally {
+          startBtn.disabled = false;
+          startBtn.textContent = origText;
+        }
+      });
+    }
+
+    if (completeBtn) {
+      completeBtn.addEventListener("click", async () => {
+        const station = getSelectedStation();
+        const pq = state.personalQueue;
+        if (!station || !pq || !pq.entryId) return;
+        clearElementError("personalQueueError");
+        completeBtn.disabled = true;
+        const origText = completeBtn.textContent;
+        completeBtn.textContent = "Completing...";
+        const completedBayId = pq.assignedBayId;
+        const completedEntryId = pq.entryId;
+        try {
+          const res = await window.FirebaseSensorService.completeChargingSession(
+            station.id,
+            completedEntryId,
+            completedBayId
+          );
+          if (window.EVApi && typeof window.EVApi.logSessionHistory === "function") {
+            window.EVApi.logSessionHistory({
+              session_key: `${station.id}:${completedBayId || "bay"}:${completedEntryId}`,
+              station_id: "station_01",
+              bay_number: completedBayId === "bay1" ? 1 : completedBayId === "bay2" ? 2 : null,
+              user_uid: state.user && state.user.uid ? state.user.uid : null,
+              started_at_ms: pq.startedAtMs || null,
+              ended_at_ms: Date.now(),
+              status: "COMPLETED"
+            }).catch(() => { });
+          }
+          showToast(
+            res.sensorCleared
+              ? "Charging completed and bay released"
+              : "Charging completed; bay remains occupied until vehicle exits sensor"
+          );
+        } catch (err) {
+          showElementError("personalQueueError", err.message || "Could not complete charging.");
+        } finally {
+          completeBtn.disabled = false;
+          completeBtn.textContent = origText;
+        }
+      });
+    }
+
+    if (leaveBtn) {
+      leaveBtn.addEventListener("click", async () => {
+        const station = getSelectedStation();
+        const pq = state.personalQueue;
+        if (!station || !pq || !pq.entryId) return;
+        clearElementError("personalQueueError");
+        leaveBtn.disabled = true;
+        try {
+          await window.FirebaseSensorService.leaveStationQueue(station.id, pq.entryId);
+          showToast("You left the charging queue");
+        } catch (err) {
+          showElementError("personalQueueError", err.message || "Could not leave queue.");
+        } finally {
+          leaveBtn.disabled = false;
+        }
+      });
+    }
+
+    if (guestLoginBtn) {
+      guestLoginBtn.addEventListener("click", () => {
+        setGuestMode(false);
+        switchSection("auth");
+      });
+    }
+  }
+
+  function renderPersonalQueueCard(station, pq, currentUid) {
+    const badge = document.getElementById("personalQueueStatusBadge");
+    const totalEl = document.getElementById("personalTotalWaiting");
+    const posEl = document.getElementById("personalQueuePosition");
+    const aheadEl = document.getElementById("personalVehiclesAhead");
+    const waitEl = document.getElementById("personalEstimatedWait");
+    const availEl = document.getElementById("personalAvailableBays");
+    const statusTextEl = document.getElementById("personalQueueStatusText");
+    const msgEl = document.getElementById("personalQueueMessage");
+
+    const joinBtn = document.getElementById("joinQueueBtn");
+    const startBtn = document.getElementById("startChargingBtn");
+    const completeBtn = document.getElementById("completeChargingBtn");
+    const leaveBtn = document.getElementById("leaveQueueBtn");
+    const guestLoginBtn = document.getElementById("guestQueueLoginBtn");
+
+    if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl) return;
+
+    if (totalEl) {
+      totalEl.textContent = String(pq.totalWaitingCount != null ? pq.totalWaitingCount : 0);
+    }
+    availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
+
+    [joinBtn, startBtn, completeBtn, leaveBtn, guestLoginBtn].forEach((btn) => {
+      if (btn) btn.classList.add("hidden");
+    });
+
+    if (!currentUid) {
+      badge.textContent = "Sign In Required";
+      badge.className = "badge badge-neutral";
+      posEl.textContent = "--";
+      aheadEl.textContent = "--";
+      waitEl.textContent = "--";
+      statusTextEl.textContent = "Guest Mode";
+      msgEl.textContent =
+        "Sign in with your account to join the shared queue and view your personal queue position and waiting time.";
+      if (guestLoginBtn) guestLoginBtn.classList.remove("hidden");
+      return;
+    }
+
+    if (pq.status === "waiting") {
+      const waitDisplay =
+        hybridPredictionState &&
+          hybridPredictionState.lastData &&
+          hybridPredictionState.lastData.final_wait_minutes != null
+          ? formatHybridDecimalMinutes(hybridPredictionState.lastData.final_wait_minutes)
+          : formatHybridDecimalMinutes(pq.waitMinutes);
+      badge.textContent = "Waiting";
+      badge.className = "badge badge-info";
+      posEl.textContent = `#${pq.queuePosition}`;
+      aheadEl.textContent = String(pq.vehiclesAhead);
+      waitEl.textContent = waitDisplay;
+      statusTextEl.textContent = "Waiting";
+
+      if (pq.queuePosition === 1 && station.availableBays > 0) {
+        msgEl.textContent =
+          "You are #1 in line and a charging bay is available. Click Start Charging to claim a bay.";
+        if (startBtn) startBtn.classList.remove("hidden");
+      } else if (pq.queuePosition === 1) {
+        msgEl.textContent =
+          "You are next in line (#1). Waiting for one of the 2 charging bays to become available.";
+      } else {
+        msgEl.textContent =
+          `There ${pq.vehiclesAhead === 1 ? "is 1 vehicle" : `are ${pq.vehiclesAhead} vehicles`} ahead of you. Positions update automatically in real time.`;
+      }
+      if (leaveBtn) leaveBtn.classList.remove("hidden");
+    } else if (pq.status === "charging") {
+      const bayLabel = pq.assignedBayId === "bay1" ? "Bay 1" : pq.assignedBayId === "bay2" ? "Bay 2" : "Assigned Bay";
+      badge.textContent = "Charging";
+      badge.className = "badge badge-available";
+      posEl.textContent = "Charging";
+      aheadEl.textContent = "0";
+      waitEl.textContent = "0 min";
+      statusTextEl.textContent = `Charging (${bayLabel})`;
+      msgEl.textContent = `Your vehicle is currently charging on ${bayLabel}. Click Complete Charging when finished.`;
+      if (completeBtn) completeBtn.classList.remove("hidden");
+    } else if (pq.status === "completed") {
+      badge.textContent = "Completed";
+      badge.className = "badge badge-available";
+      posEl.textContent = "Completed";
+      aheadEl.textContent = "0";
+      waitEl.textContent = "0 min";
+      statusTextEl.textContent = "Completed";
+      msgEl.textContent = "Your charging session is completed. You can join the queue again if needed.";
+      if (joinBtn) {
+        joinBtn.textContent = "Join Queue Again";
+        joinBtn.classList.remove("hidden");
+      }
+    } else {
+      badge.textContent = "Not in Queue";
+      badge.className = "badge badge-neutral";
+      posEl.textContent = "--";
+      aheadEl.textContent = "--";
+      waitEl.textContent = "--";
+      statusTextEl.textContent = "Not in Queue";
+      msgEl.textContent =
+        "You are not currently in the shared queue for this station. Click Join Queue to enter.";
+      if (joinBtn) {
+        joinBtn.textContent = "Join Queue";
+        joinBtn.classList.remove("hidden");
+      }
+    }
+  }
+
+  let hybridPredictionState = {
+    lastSignature: null,
+    inFlight: false,
+    lastData: null
+  };
+
+  function formatMinutesDisplay(val) {
+    if (val == null || Number.isNaN(Number(val))) return "--";
+    const num = Math.max(0, Number(val));
+    if (num < 1 && num > 0) return `${num.toFixed(1)} min`;
+    return window.QueueModel
+      ? window.QueueModel.formatDuration(Math.round(num))
+      : `${Math.round(num)} min`;
+  }
+
+  function formatHybridDecimalMinutes(val) {
+    if (val == null || Number.isNaN(Number(val))) return "--";
+    const num = Math.max(0, Number(val));
+    if (num >= 60) {
+      return window.QueueModel
+        ? window.QueueModel.formatDuration(Math.round(num))
+        : `${Math.round(num)} min`;
+    }
+    const rounded1 = Math.round(num * 10) / 10;
+    return Number.isInteger(rounded1) ? `${rounded1} min` : `${rounded1.toFixed(1)} min`;
+  }
+
+  function renderHybridPredictionCard(result) {
+    const badgeEl = document.getElementById("hybridPredictionBadge");
+    const finalEl = document.getElementById("hybridFinalWait");
+    const mm2El = document.getElementById("hybridMm2Wait");
+    const mlEl = document.getElementById("hybridMlWait");
+    if (!badgeEl || !finalEl || !mm2El || !mlEl) return;
+
+    if (!result) {
+      badgeEl.textContent = "M/M/2 Fallback";
+      badgeEl.className = "badge badge-sample";
+      finalEl.textContent = "--";
+      mm2El.textContent = "--";
+      mlEl.textContent = "Offline / Unavailable";
+      return;
+    }
+
+    const mm2Text = formatHybridDecimalMinutes(result.mm2_wait_minutes);
+    const mlText = result.ml_wait_minutes != null
+      ? formatHybridDecimalMinutes(result.ml_wait_minutes)
+      : (result.iot_connected ? "Unavailable" : "IoT Offline");
+    const finalText = formatHybridDecimalMinutes(result.final_wait_minutes);
+
+    mm2El.textContent = mm2Text;
+    mlEl.textContent = mlText;
+    finalEl.textContent = finalText;
+
+    if (result.prediction_source === "hybrid_mm2_ml") {
+      badgeEl.textContent = "Hybrid Prediction: M/M/2 + Random Forest";
+      badgeEl.className = "badge badge-available";
+    } else if (result.prediction_source === "mm2_fallback_stale" || result.sensor_stale) {
+      badgeEl.textContent = "M/M/2 Fallback (Stale Sensor Data)";
+      badgeEl.className = "badge badge-sample";
+    } else if (!result.iot_connected) {
+      badgeEl.textContent = "M/M/2 Fallback (IoT Offline)";
+      badgeEl.className = "badge badge-sample";
+    } else {
+      badgeEl.textContent = "M/M/2 Fallback (ML Unavailable)";
+      badgeEl.className = "badge badge-info";
+    }
+  }
+
+  function applyHybridWaitToKpis(personalQueue, hybridResult) {
+    if (personalQueue && personalQueue.status === "charging") return;
+    if (!hybridResult || hybridResult.final_wait_minutes == null) return;
+    const finalMins = Number(hybridResult.final_wait_minutes);
+    const waitText = formatHybridDecimalMinutes(finalMins);
+    const kpiWaitEl = document.getElementById("kpiWaitTime");
+    const summaryWaitEl = document.getElementById("summaryWaitLabel");
+    const personalWaitEl = document.getElementById("personalEstimatedWait");
+    const sessionWaitEl = document.getElementById("sessionWaitTime");
+    const sessionTotalEl = document.getElementById("sessionTotalTime");
+    const sessionNoteEl = document.getElementById("sessionServiceRateNote");
+
+    if (kpiWaitEl) kpiWaitEl.textContent = waitText;
+    if (summaryWaitEl) summaryWaitEl.textContent = waitText;
+    if (personalWaitEl && personalQueue && personalQueue.status === "waiting") {
+      personalWaitEl.textContent = waitText;
+    }
+    if (sessionWaitEl) sessionWaitEl.textContent = waitText;
+
+    const estimate = state.carSession && state.carSession.chargingEstimate;
+    if (sessionTotalEl && estimate) {
+      const totalMins = Math.max(0, finalMins + Number(estimate.chargingMinutes || 0));
+      sessionTotalEl.textContent = `${formatHybridDecimalMinutes(totalMins)}${estimate.isApproximate ? " (Approx.)" : ""}`;
+    }
+    if (sessionNoteEl && hybridResult.prediction_source === "hybrid_mm2_ml") {
+      sessionNoteEl.textContent = estimate
+        ? `Unified backend hybrid wait (${waitText}) + ${estimate.durationLabel} est. charging duration.`
+        : `Unified backend hybrid wait (${waitText}) from M/M/2 + Random Forest. Select a car and enter SOC & charger power for charging and total time.`;
+    }
+  }
+
+  function refreshHybridPrediction(station, personalQueue) {
+    if (!station) return;
+
+    const iotStale = Boolean(state.meta && state.meta.iotStale);
+    const iotConnected = Boolean(
+      state.meta && state.meta.dataSource === "firebase" && !state.meta.isDemo && !iotStale
+    );
+    const bay1 = station.bays && station.bays[0] ? station.bays[0] : {};
+    const bay2 = station.bays && station.bays[1] ? station.bays[1] : {};
+
+    const bay1Status = bay1.status === "Occupied" ? "OCCUPIED" : "EMPTY";
+    const bay2Status = bay2.status === "Occupied" ? "OCCUPIED" : "EMPTY";
+    const vehiclesAhead =
+      personalQueue && personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : null;
+    const queueCount =
+      personalQueue && personalQueue.totalWaitingCount != null
+        ? (station.availableBays > 0
+            ? Number(personalQueue.totalWaitingCount || 0)
+            : Math.max(Number(station.queueCount || 0), Number(personalQueue.totalWaitingCount || 0)))
+        : Number(station.queueCount || 0);
+
+    // Local fallback only if the backend server itself is unreachable
+    const clientMm2 = window.QueueModel.estimatePersonalWaitTime({
+      vehiclesAhead: vehiclesAhead != null ? vehiclesAhead : queueCount,
+      availableBays: station.availableBays,
+      occupiedBays: station.occupiedBays,
+      arrivalRate: station.arrivalRate,
+      serviceRate: station.serviceRate
+    });
+
+    const sig = [
+      station.id,
+      iotConnected ? "live" : "offline",
+      iotStale ? "stale" : "fresh",
+      queueCount,
+      vehiclesAhead,
+      station.availableBays,
+      station.occupiedBays,
+      bay1Status,
+      bay2Status,
+      bay1.distanceCm ?? "",
+      bay2.distanceCm ?? "",
+      station.entryCount ?? "",
+      station.exitCount ?? "",
+      station.sensorUpdatedAtMs ?? ""
+    ].join("|");
+
+    if (hybridPredictionState.lastSignature === sig && hybridPredictionState.lastData) {
+      renderHybridPredictionCard(hybridPredictionState.lastData);
+      applyHybridWaitToKpis(personalQueue, hybridPredictionState.lastData);
+      return;
+    }
+    if (hybridPredictionState.inFlight || !window.EVApi || typeof window.EVApi.predictHybridWait !== "function") {
+      return;
+    }
+
+    hybridPredictionState.inFlight = true;
+    window.EVApi.predictHybridWait({
+      station_id: "station_01",
+      iot_connected: iotConnected,
+      sensor_updated_at: station.sensorUpdatedAtMs ?? null,
+      bay1: { status: bay1Status, distance_cm: bay1.distanceCm ?? null },
+      bay2: { status: bay2Status, distance_cm: bay2.distanceCm ?? null },
+      queue: queueCount,
+      entry: station.entryCount ?? null,
+      exit: station.exitCount ?? null,
+      available_bays: station.availableBays,
+      occupied_bays: station.occupiedBays,
+      arrival_rate: station.arrivalRate,
+      service_rate: station.serviceRate,
+      vehicles_ahead: vehiclesAhead
+    })
+      .then((res) => {
+        if (iotStale && res) {
+          res.sensor_stale = true;
+          res.prediction_source = "mm2_fallback_stale";
+        }
+        hybridPredictionState.lastSignature = sig;
+        hybridPredictionState.lastData = res;
+        renderHybridPredictionCard(res);
+        applyHybridWaitToKpis(personalQueue, res);
+      })
+      .catch(() => {
+        const fallbackRes = {
+          mm2_wait_minutes: clientMm2.waitMinutes,
+          ml_wait_minutes: null,
+          final_wait_minutes: clientMm2.waitMinutes,
+          prediction_source: iotStale ? "mm2_fallback_stale" : "mm2_fallback_error",
+          sensor_stale: iotStale,
+          ml_model_status: "unavailable",
+          iot_connected: iotConnected
+        };
+        renderHybridPredictionCard(fallbackRes);
+        applyHybridWaitToKpis(personalQueue, fallbackRes);
+      })
+      .finally(() => {
+        hybridPredictionState.inFlight = false;
+      });
   }
 
   // ==================== CAR SELECTION & CHARGING ESTIMATOR ====================
@@ -1195,7 +1888,7 @@
     }
   }
 
-  function renderSessionTimeBreakdown(station, sessionTimes) {
+  function renderSessionTimeBreakdown(station, sessionTimes, personalQueue = null) {
     const waitEl = document.getElementById("sessionWaitTime");
     const chargeEl = document.getElementById("sessionChargingTime");
     const totalEl = document.getElementById("sessionTotalTime");
@@ -1203,19 +1896,26 @@
     if (!waitEl || !chargeEl || !totalEl || !noteEl) return;
 
     const estimate = state.carSession.chargingEstimate;
+    const pq = personalQueue || state.personalQueue;
     waitEl.textContent = sessionTimes.waitingLabel;
 
     if (estimate) {
       chargeEl.textContent = `${estimate.durationLabel} (Approx. • ${estimate.chargingEnergyKwh} kWh @ ${estimate.effectivePowerKw} kW)`;
       totalEl.textContent = `${sessionTimes.totalLabel}${estimate.isApproximate ? " (Approx.)" : ""}`;
-      noteEl.textContent =
-        `M/M/2 (2 bays) derived service rate: ${sessionTimes.serviceRate} vehicles/bay/hr ` +
-        `(based on ${estimate.durationLabel} est. charging duration; assumes similar average session duration across bays).`;
+      if (pq && pq.status === "waiting") {
+        noteEl.textContent =
+          `Unified wait (${sessionTimes.waitingLabel}) for Position #${pq.queuePosition} (${pq.vehiclesAhead} ahead) + ${estimate.durationLabel} est. charging duration.`;
+      } else {
+        noteEl.textContent =
+          `Unified backend wait (${sessionTimes.waitingLabel}) + ${estimate.durationLabel} est. charging duration.`;
+      }
     } else {
       chargeEl.textContent = "--";
       totalEl.textContent = "--";
       noteEl.textContent =
-        `Showing M/M/2 wait time using station default service rate (${station.serviceRate} vehicles/bay/hr). Select a car and enter SOC & charger power for charging and total time.`;
+        pq && pq.status === "waiting"
+          ? `Unified wait (${sessionTimes.waitingLabel}) for Position #${pq.queuePosition} (${pq.vehiclesAhead} ahead). Enter SOC & charger power for charging and total time.`
+          : `Showing unified backend wait time (${sessionTimes.waitingLabel}). Select a car and enter SOC & charger power for charging and total time.`;
     }
   }
 
@@ -2431,8 +3131,9 @@
 
     document.getElementById("modalBayTitle").textContent = `${station.name} — ${bay.name}`;
     document.getElementById("modalBayBody").innerHTML = `
-      <div class="modal-row"><span>Status</span><strong class="badge ${isAvail ? "badge-available" : "badge-occupied"}">${bay.status}</strong></div>
-      <div class="modal-row"><span>Sensor Reading</span><strong>${bay.sensorState || (isDemo ? "Demo reading" : "Sensor active")}</strong></div>
+      <div class="modal-row"><span>Overall Availability</span><strong class="badge ${isAvail ? "badge-available" : "badge-occupied"}">${bay.status}</strong></div>
+      <div class="modal-row"><span>Hardware Sensor</span><strong>${escapeHtml(bay.sensorNote || bay.hardwareStatus || bay.status)}</strong></div>
+      <div class="modal-row"><span>Software Session</span><strong>${escapeHtml(bay.sessionLabel || "Ready")}</strong></div>
       <div class="modal-row"><span>Data Mode</span><strong>${isDemo ? "Demo Data (Not Live)" : "Live Sensor Feed"}</strong></div>
       <div class="modal-row"><span>Last Updated</span><strong>${state.meta.lastUpdated || "--"}</strong></div>
     `;

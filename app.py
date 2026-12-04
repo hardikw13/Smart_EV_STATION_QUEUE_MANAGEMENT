@@ -16,11 +16,30 @@ Features:
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request
 
-from database.db import get_sqlite_connection
-from queue_model import estimate_wait_time
+from database.db import (
+    get_live_rolling_arrival_rate,
+    get_recorded_avg_charging_minutes,
+    get_sqlite_connection,
+    log_charging_session_event,
+    log_live_hardware_observation,
+)
+from ml_wait_model import (
+    build_live_feature_row,
+    combine_wait_predictions,
+    load_trained_artifact,
+    predict_ml_wait,
+)
+from queue_model import (
+    estimate_personal_wait_time,
+    estimate_wait_time,
+    format_duration,
+)
 from sample_data import get_initial_stations, get_initial_users
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+
+# Warm up trained ML artifact once at startup (never retrain inside request handlers)
+load_trained_artifact()
 
 # In-memory demo state initialized from sample_data.py
 STATIONS = get_initial_stations()
@@ -75,12 +94,31 @@ def api_state():
     return jsonify({
         "meta": APP_META,
         "stations": [enrich_station(s) for s in STATIONS],
+        "mlModelStatus": "ready_synthetic" if load_trained_artifact() is not None else "unavailable",
     })
 
 
 @app.route("/api/stations", methods=["GET"])
 def api_stations():
     return jsonify({"stations": [enrich_station(s) for s in STATIONS]})
+
+
+@app.route("/api/queue/personal-wait", methods=["POST"])
+def api_personal_wait():
+    """Calculate personalized M/M/2 wait time using queue_model.py."""
+    data = request.get_json(silent=True) or {}
+    try:
+        result = estimate_personal_wait_time(
+            vehicles_ahead=int(data.get("vehicles_ahead", 0)),
+            available_bays=int(data.get("available_bays", 0)),
+            occupied_bays=data.get("occupied_bays"),
+            arrival_rate=float(data.get("arrival_rate", 3.0)),
+            service_rate=float(data.get("service_rate", 2.0)),
+            avg_service_minutes=data.get("avg_service_minutes"),
+        )
+        return jsonify(result)
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": f"Invalid queue parameters: {exc}"}), 400
 
 
 # ==================== CAR CATALOG SEARCH API ====================
@@ -285,6 +323,254 @@ def api_auth_profile():
     user["connector"] = data.get("connector") or user["connector"]
 
     return jsonify({"user": public_user(user)})
+
+
+# ==================== HYBRID ML + M/M/2 PREDICTION API ====================
+STALE_SENSOR_MAX_AGE_SECONDS = 120
+
+
+def _extract_sensor_timestamp(data: dict):
+    """
+    Parse optional sensor timestamp (epoch seconds/ms or ISO string) and determine
+    whether the reading is stale (> STALE_SENSOR_MAX_AGE_SECONDS old).
+    Returns: (sensor_dt_or_None, is_stale_bool, age_seconds_or_None)
+    """
+    raw_ts = (
+        data.get("sensor_updated_at")
+        if data.get("sensor_updated_at") is not None
+        else data.get("updated_at")
+        if data.get("updated_at") is not None
+        else data.get("timestamp")
+        if data.get("timestamp") is not None
+        else data.get("ts")
+    )
+    if raw_ts is None or raw_ts == "":
+        return None, False, None
+
+    sensor_dt = None
+    try:
+        if isinstance(raw_ts, (int, float)) or str(raw_ts).strip().replace(".", "", 1).isdigit():
+            ts_num = float(raw_ts)
+            if ts_num > 1e12:
+                ts_num /= 1000.0
+            sensor_dt = datetime.fromtimestamp(ts_num)
+        else:
+            sensor_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).replace(tzinfo=None)
+    except (TypeError, ValueError, OSError):
+        return None, False, None
+
+    age_seconds = (datetime.now() - sensor_dt).total_seconds()
+    is_stale = age_seconds > STALE_SENSOR_MAX_AGE_SECONDS
+    return sensor_dt, is_stale, round(age_seconds, 1)
+
+
+@app.route("/api/predict/wait", methods=["POST"])
+def api_predict_wait():
+    """
+    Combine classical 2-bay M/M/2 queueing wait prediction (queue_model.py)
+    with the trained Random Forest ML model (ml_wait_model.py).
+
+    Returns separate predictions:
+      - mm2_wait_minutes
+      - ml_wait_minutes
+      - final_wait_minutes
+      - prediction_source
+      - ml_model_status
+      - iot_connected
+    """
+    data = request.get_json(silent=True) or {}
+    station_id = str(data.get("station_id") or "station_01").strip() or "station_01"
+    requested_iot = bool(data.get("iot_connected", False))
+    sensor_dt, sensor_stale, sensor_age_seconds = _extract_sensor_timestamp(data)
+    iot_connected = requested_iot and (not sensor_stale)
+
+    # Build normalized sensor dict matching build_live_feature_row expectations
+    sensor_payload = {
+        "bay1": data.get("bay1") if isinstance(data.get("bay1"), dict) else {
+            "status": data.get("bay1_status"),
+            "distance_cm": data.get("bay1_distance_cm"),
+        },
+        "bay2": data.get("bay2") if isinstance(data.get("bay2"), dict) else {
+            "status": data.get("bay2_status"),
+            "distance_cm": data.get("bay2_distance_cm"),
+        },
+        "queue": data.get("queue", data.get("queue_count")),
+        "entry": data.get("entry", data.get("entry_count")),
+        "exit": data.get("exit", data.get("exit_count")),
+        "available_bays": data.get("available_bays"),
+        "occupied_bays": data.get("occupied_bays"),
+    }
+
+    # Derive arrival rate and avg charging duration ONLY from recorded SQLite live history
+    recorded_arrival_rate = get_live_rolling_arrival_rate(station_id=station_id, window_minutes=60)
+    recorded_avg_charge = get_recorded_avg_charging_minutes(station_id=station_id, limit=30)
+
+    feature_row, feature_meta = build_live_feature_row(
+        sensor_payload,
+        arrival_rate_60m=recorded_arrival_rate,
+        avg_charging_minutes=recorded_avg_charge,
+        now_dt=sensor_dt,
+    )
+
+    # Always compute classical 2-bay M/M/2 estimate using queue_model.py
+    if feature_row is not None:
+        avail_bays = int(feature_row["available_bays"])
+        occ_bays = int(feature_row["occupied_bays"])
+        queue_count = int(feature_row["queue_count"])
+    else:
+        raw_avail = data.get("available_bays")
+        raw_occ = data.get("occupied_bays")
+        raw_q = data.get("queue_count", data.get("queue", 0))
+        try:
+            avail_bays = max(0, min(2, int(raw_avail))) if raw_avail is not None else 2
+        except (TypeError, ValueError):
+            avail_bays = 2
+        try:
+            occ_bays = max(0, min(2, int(raw_occ))) if raw_occ is not None else (2 - avail_bays)
+        except (TypeError, ValueError):
+            occ_bays = 2 - avail_bays
+        try:
+            queue_count = max(0, int(raw_q))
+        except (TypeError, ValueError):
+            queue_count = 0
+
+    mm2_arrival_rate = (
+        float(recorded_arrival_rate)
+        if recorded_arrival_rate is not None and recorded_arrival_rate > 0
+        else float(data.get("arrival_rate", 3.0) or 3.0)
+    )
+    mm2_service_rate = (
+        round(60.0 / float(recorded_avg_charge), 4)
+        if recorded_avg_charge is not None and recorded_avg_charge > 0
+        else float(data.get("service_rate", 2.0) or 2.0)
+    )
+
+    vehicles_ahead_raw = data.get("vehicles_ahead")
+    effective_ahead = queue_count
+    try:
+        if vehicles_ahead_raw is not None:
+            effective_ahead = max(0, int(vehicles_ahead_raw))
+        mm2_res = estimate_personal_wait_time(
+            vehicles_ahead=effective_ahead,
+            available_bays=avail_bays,
+            occupied_bays=occ_bays,
+            arrival_rate=mm2_arrival_rate,
+            service_rate=mm2_service_rate,
+            avg_service_minutes=recorded_avg_charge,
+        )
+    except (TypeError, ValueError):
+        mm2_res = estimate_wait_time(
+            available_bays=avail_bays,
+            queue_count=queue_count,
+            arrival_rate=mm2_arrival_rate,
+            service_rate=mm2_service_rate,
+        )
+
+    mm2_wait_minutes = mm2_res.get("waitMinutes", 0)
+
+    # Physical station invariant: if an empty bay is immediately available
+    # for the next driver (available_bays > effective_ahead), wait is 0 min.
+    immediate_bay_free = avail_bays > effective_ahead
+
+    # Run ML inference ONLY when live IoT is connected and feature extraction succeeded
+    if iot_connected and feature_row is not None:
+        if immediate_bay_free:
+            artifact_loaded = load_trained_artifact() is not None
+            ml_res = {
+                "ml_wait_minutes": 0.0 if artifact_loaded else None,
+                "ml_model_status": "ready_synthetic" if artifact_loaded else "unavailable",
+                "is_synthetic_model": True,
+            }
+        else:
+            ml_res = predict_ml_wait(feature_row)
+    else:
+        artifact_loaded = load_trained_artifact() is not None
+        ml_res = {
+            "ml_wait_minutes": None,
+            "ml_model_status": "ready_synthetic" if artifact_loaded else "unavailable",
+            "is_synthetic_model": True,
+        }
+
+    combined = combine_wait_predictions(
+        mm2_wait_minutes=mm2_wait_minutes,
+        ml_wait_minutes=ml_res["ml_wait_minutes"],
+        alpha=data.get("alpha"),
+        features_valid=(feature_row is not None),
+        iot_connected=iot_connected,
+        ml_model_status=ml_res["ml_model_status"],
+    )
+    if sensor_stale and combined.get("prediction_source") == "mm2_fallback_offline":
+        combined["prediction_source"] = "mm2_fallback_stale"
+
+    # Log genuine live hardware observation into SQLite when IoT is connected
+    logged_observation = False
+    if iot_connected and feature_row is not None and data.get("log_observation", True):
+        logged_observation = log_live_hardware_observation(
+            station_id=station_id,
+            queue_count=queue_count,
+            occupied_bays=occ_bays,
+            available_bays=avail_bays,
+            bay1_status=str(feature_row["bay1_status"]),
+            bay2_status=str(feature_row["bay2_status"]),
+            bay1_distance_cm=feature_row.get("bay1_distance_cm"),
+            bay2_distance_cm=feature_row.get("bay2_distance_cm"),
+            entry_count=sensor_payload.get("entry"),
+            exit_count=sensor_payload.get("exit"),
+            mm2_wait_minutes=combined["mm2_wait_minutes"],
+            ml_wait_minutes=combined["ml_wait_minutes"],
+            final_wait_minutes=combined["final_wait_minutes"],
+            iot_connected=True,
+        )
+
+    final_val = combined["final_wait_minutes"]
+    return jsonify({
+        **combined,
+        "sensor_stale": sensor_stale,
+        "sensor_age_seconds": sensor_age_seconds,
+        "waitLabel": format_duration(round(final_val)) if final_val is not None else "--",
+        "mm2Label": format_duration(round(combined["mm2_wait_minutes"]))
+        if combined["mm2_wait_minutes"] is not None
+        else "--",
+        "mlLabel": format_duration(round(combined["ml_wait_minutes"]))
+        if combined["ml_wait_minutes"] is not None
+        else "--",
+        "is_synthetic_model": True,
+        "feature_metadata": feature_meta,
+        "logged_observation": logged_observation,
+    })
+
+
+@app.route("/api/history/session", methods=["POST"])
+def api_history_session():
+    """Record genuine charging session start/completion timestamps for live analytics."""
+    data = request.get_json(silent=True) or {}
+    session_key = str(data.get("session_key") or "").strip()
+    if not session_key:
+        return jsonify({"error": "session_key is required"}), 400
+
+    station_id = str(data.get("station_id") or "station_01").strip() or "station_01"
+    bay_raw = data.get("bay_number")
+    bay_number = int(bay_raw) if bay_raw is not None else None
+    user_uid = data.get("user_uid")
+    started_at_ms = int(data["started_at_ms"]) if data.get("started_at_ms") is not None else None
+    ended_at_ms = int(data["ended_at_ms"]) if data.get("ended_at_ms") is not None else None
+    status = str(data.get("status") or "ACTIVE").upper()
+
+    duration = log_charging_session_event(
+        session_key=session_key,
+        station_id=station_id,
+        bay_number=bay_number,
+        user_uid=user_uid,
+        started_at_ms=started_at_ms,
+        ended_at_ms=ended_at_ms,
+        status=status,
+    )
+    return jsonify({
+        "status": "ok",
+        "record_type": "LIVE_SESSION",
+        "session_key": session_key,
+        "duration_minutes": duration,
+    })
 
 
 if __name__ == "__main__":

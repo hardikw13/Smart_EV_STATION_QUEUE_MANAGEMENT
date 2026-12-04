@@ -180,6 +180,63 @@ window.QueueModel = (function () {
   }
 
   /**
+   * Estimate personal waiting time for a logged-in user at a specific queue
+   * position in the shared 2-bay M/M/2 queue.
+   * Mirrors queue_model.py::estimate_personal_wait_time().
+   */
+  function estimatePersonalWaitTime({
+    vehiclesAhead = 0,
+    availableBays = 0,
+    occupiedBays = null,
+    arrivalRate = 3.0,
+    serviceRate = 2.0,
+    avgServiceMinutes = null
+  } = {}) {
+    const c = SERVERS;
+    const avail = Math.max(0, Math.min(c, Number(availableBays) || 0));
+    const occ =
+      occupiedBays != null ? Math.max(0, Number(occupiedBays) || 0) : Math.max(0, c - avail);
+    const ahead = Math.max(0, Number(vehiclesAhead) || 0);
+    const lam = Math.max(0.01, Number(arrivalRate) || 0.01);
+    const mu =
+      avgServiceMinutes != null && Number(avgServiceMinutes) > 0
+        ? 60 / Number(avgServiceMinutes)
+        : Math.max(0.01, Number(serviceRate) || 0.01);
+
+    const rho = lam / (c * mu);
+
+    if (ahead < avail) {
+      return {
+        servers: c,
+        vehiclesAhead: ahead,
+        availableBays: avail,
+        occupiedBays: occ,
+        arrivalRate: Number(lam.toFixed(3)),
+        serviceRate: Number(mu.toFixed(3)),
+        utilization: Number(rho.toFixed(3)),
+        waitMinutes: 0,
+        waitLabel: "No wait"
+      };
+    }
+
+    const remainingAhead = ahead - avail;
+    const activeBays = Math.min(c, Math.max(1, occ + avail));
+    const waitMinutes = Math.max(1, Math.round(((remainingAhead + 1) / (activeBays * mu)) * 60));
+
+    return {
+      servers: c,
+      vehiclesAhead: ahead,
+      availableBays: avail,
+      occupiedBays: occ,
+      arrivalRate: Number(lam.toFixed(3)),
+      serviceRate: Number(mu.toFixed(3)),
+      utilization: Number(rho.toFixed(3)),
+      waitMinutes,
+      waitLabel: `Approx. ${formatDuration(waitMinutes)}`
+    };
+  }
+
+  /**
    * Combine M/M/2 queue wait time and charging duration into separate
    * dashboard metrics + total time = wait + charging.
    */
@@ -224,6 +281,7 @@ window.QueueModel = (function () {
     deriveServiceRate,
     estimateChargingDuration,
     estimateWaitTime,
+    estimatePersonalWaitTime,
     estimateSessionTimes
   };
 })();

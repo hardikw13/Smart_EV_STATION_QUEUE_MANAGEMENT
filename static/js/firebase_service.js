@@ -114,14 +114,32 @@ window.FirebaseSensorService = (function () {
         throw new Error("Station sensor data not found");
       }
 
-      // Convert Firebase status to website status
+      // Convert Firebase status and sensor fields safely
       function getBayStatus(bay) {
         const status = String(bay.status || "").toUpperCase();
-
         if (status === "EMPTY") return "Available";
-
         return "Occupied";
       }
+
+      function parseDistanceCm(bay) {
+        if (!bay || bay.distance_cm == null || bay.distance_cm === "") return null;
+        const n = Number(bay.distance_cm);
+        return Number.isFinite(n) ? n : null;
+      }
+
+      function parseSensorTimestampMs(payload) {
+        const rawTs = payload.updated_at ?? payload.timestamp ?? payload.ts ?? payload.lastUpdatedMs ?? null;
+        if (rawTs == null || rawTs === "") return null;
+        const num = Number(rawTs);
+        if (Number.isFinite(num) && num > 0) {
+          return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+        }
+        const parsed = Date.parse(String(rawTs));
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+
+      const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
+      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 120000;
 
       const rawStation = {
         id: "station_01",
@@ -133,20 +151,21 @@ window.FirebaseSensorService = (function () {
             id: "bay1",
             name: "Charging Bay 1",
             status: getBayStatus(raw.bay1),
-            distanceCm: Number(raw.bay1.distance_cm) || 0
+            distanceCm: parseDistanceCm(raw.bay1)
           },
           {
             id: "bay2",
             name: "Charging Bay 2",
             status: getBayStatus(raw.bay2),
-            distanceCm: Number(raw.bay2.distance_cm) || 0
+            distanceCm: parseDistanceCm(raw.bay2)
           }
         ],
 
         queueCount: Math.max(0, Number(raw.queue) || 0),
         entryCount: Number(raw.entry) || 0,
         exitCount: Number(raw.exit) || 0,
-        servoStatus: raw.servo || "UNKNOWN"
+        servoStatus: raw.servo || "UNKNOWN",
+        sensorUpdatedAtMs
       };
 
       const station = normalizeStation(rawStation);
@@ -156,11 +175,8 @@ window.FirebaseSensorService = (function () {
           dataSource: "firebase",
           isDemo: false,
           firebaseConfigured: isFirebaseConfigured(),
-
-          // Firebase read successful; hardware heartbeat
-          // is not independently verified.
-          iotConnected: false,
-
+          iotConnected: !isStale,
+          iotStale: isStale,
           mapConfigured: isMapConfigured(),
           lastUpdated: formatCurrentTime()
         },
@@ -401,11 +417,28 @@ window.FirebaseSensorService = (function () {
 
       function getBayStatus(bay) {
         const status = String(bay.status || "").toUpperCase();
-
-        return status === "EMPTY"
-          ? "Available"
-          : "Occupied";
+        return status === "EMPTY" ? "Available" : "Occupied";
       }
+
+      function parseDistanceCm(bay) {
+        if (!bay || bay.distance_cm == null || bay.distance_cm === "") return null;
+        const n = Number(bay.distance_cm);
+        return Number.isFinite(n) ? n : null;
+      }
+
+      function parseSensorTimestampMs(payload) {
+        const rawTs = payload.updated_at ?? payload.timestamp ?? payload.ts ?? payload.lastUpdatedMs ?? null;
+        if (rawTs == null || rawTs === "") return null;
+        const num = Number(rawTs);
+        if (Number.isFinite(num) && num > 0) {
+          return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+        }
+        const parsed = Date.parse(String(rawTs));
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+
+      const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
+      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 120000;
 
       const rawStation = {
         id: "station_01",
@@ -417,20 +450,21 @@ window.FirebaseSensorService = (function () {
             id: "bay1",
             name: "Charging Bay 1",
             status: getBayStatus(raw.bay1),
-            distanceCm: Number(raw.bay1.distance_cm) || 0
+            distanceCm: parseDistanceCm(raw.bay1)
           },
           {
             id: "bay2",
             name: "Charging Bay 2",
             status: getBayStatus(raw.bay2),
-            distanceCm: Number(raw.bay2.distance_cm) || 0
+            distanceCm: parseDistanceCm(raw.bay2)
           }
         ],
 
         queueCount: Math.max(0, Number(raw.queue) || 0),
         entryCount: Number(raw.entry) || 0,
         exitCount: Number(raw.exit) || 0,
-        servoStatus: raw.servo || "UNKNOWN"
+        servoStatus: raw.servo || "UNKNOWN",
+        sensorUpdatedAtMs
       };
 
       const station = normalizeStation(rawStation);
@@ -440,7 +474,8 @@ window.FirebaseSensorService = (function () {
           dataSource: "firebase",
           isDemo: false,
           firebaseConfigured: isFirebaseConfigured(),
-          iotConnected: false,
+          iotConnected: !isStale,
+          iotStale: isStale,
           mapConfigured: isMapConfigured(),
           lastUpdated: formatCurrentTime()
         },
@@ -455,6 +490,674 @@ window.FirebaseSensorService = (function () {
     // Stop listening when no longer required
     return () => {
       stationRef.off("value", handleUpdate);
+    };
+  }
+
+  // ==================== SHARED MULTI-USER QUEUE (FIREBASE RTDB) ====================
+
+  function getQueueEntriesRef(stationId = "station_01") {
+    return db ? db.ref(`voltqueue/${stationId}/queue_entries`) : null;
+  }
+
+  function getNextSeqRef(stationId = "station_01") {
+    return db ? db.ref(`voltqueue/${stationId}/queue_meta/next_seq`) : null;
+  }
+
+  function getUserActiveQueueRef(stationId = "station_01", uid) {
+    return db && uid ? db.ref(`voltqueue/${stationId}/user_active_queue/${uid}`) : null;
+  }
+
+  function getBaySessionsRef(stationId = "station_01") {
+    return db ? db.ref(`voltqueue/${stationId}/bay_sessions`) : null;
+  }
+
+  function normalizeBayId(rawId, index = 0) {
+    if (rawId === "bay1" || rawId === 1 || rawId === "1") return "bay1";
+    if (rawId === "bay2" || rawId === 2 || rawId === "2") return "bay2";
+    return index === 0 ? "bay1" : "bay2";
+  }
+
+  /**
+   * Combine ESP32 hardware sensor state with software bay_sessions state
+   * WITHOUT overwriting hardware sensor readings.
+   *
+   * - Hardware occupancy is preserved separately as `hardwareStatus`.
+   * - Software session state is preserved separately as `sessionStatus`.
+   * - A bay is only considered available if BOTH sensor == Available AND
+   *   no active/awaiting-exit software session holds it.
+   */
+  function mergeStationBayStates(station, baySessionsMap = {}, currentUid = null) {
+    if (!station) return station;
+    const sessions = baySessionsMap || {};
+
+    const mergedBays = (station.bays || []).slice(0, 2).map((bay, idx) => {
+      const bayKey = normalizeBayId(bay.id, idx);
+      const hardwareStatus = bay.status === "Available" ? "Available" : "Occupied";
+      const session = sessions[bayKey] || null;
+      const rawSessionStatus = session && session.status ? session.status : "idle";
+      const isMySession = Boolean(currentUid && session && session.uid === currentUid);
+
+      // If a session finished ("awaiting_vehicle_exit") and hardware now reads Available (EMPTY),
+      // the physical vehicle has exited so the bay is clear again.
+      const effectiveSessionStatus =
+        rawSessionStatus === "awaiting_vehicle_exit" && hardwareStatus === "Available"
+          ? "idle"
+          : rawSessionStatus;
+
+      const effectiveAvailable =
+        hardwareStatus === "Available" && effectiveSessionStatus === "idle";
+
+      let sessionLabel = "Ready for Next EV";
+      let sensorNote = hardwareStatus === "Available" ? "Sensor: Clear" : "Sensor: Vehicle Detected";
+
+      if (effectiveSessionStatus === "charging") {
+        sessionLabel = isMySession ? "Your Charging Session (Active)" : "Active Charging Session";
+        if (hardwareStatus === "Available") {
+          sensorNote = "Sensor: Bay Clear (Plug-in pending)";
+        }
+      } else if (effectiveSessionStatus === "awaiting_vehicle_exit") {
+        sessionLabel = "Session Completed — Awaiting Physical Exit";
+        sensorNote = "Sensor: Vehicle Still Detected";
+      } else if (hardwareStatus === "Occupied") {
+        sessionLabel = "Unassigned Occupancy (No Active User Session)";
+      }
+
+      return {
+        ...bay,
+        bayKey,
+        hardwareStatus,
+        sessionStatus: effectiveSessionStatus,
+        isMySession,
+        effectiveAvailable,
+        status: effectiveAvailable ? "Available" : "Occupied",
+        sessionLabel,
+        sensorNote
+      };
+    });
+
+    const availableBays = mergedBays.filter((b) => b.effectiveAvailable).length;
+    const occupiedBays = mergedBays.length - availableBays;
+
+    return {
+      ...station,
+      bays: mergedBays,
+      availableBays,
+      occupiedBays,
+      totalBays: mergedBays.length
+    };
+  }
+
+  /**
+   * Clean up any bay_sessions still marked "awaiting_vehicle_exit" once
+   * the ESP32 hardware sensor confirms the bay is EMPTY.
+   */
+  async function syncClearedAwaitingBays(stationId, station, baySessionsMap = {}) {
+    if (!db || !auth || !auth.currentUser || !station) return;
+    const sessions = baySessionsMap || {};
+
+    for (let idx = 0; idx < (station.bays || []).length; idx++) {
+      const bay = station.bays[idx];
+      const bayKey = normalizeBayId(bay.id, idx);
+      const session = sessions[bayKey];
+      const hardwareStatus = bay.hardwareStatus || bay.status;
+
+      if (session && session.status === "awaiting_vehicle_exit" && hardwareStatus === "Available") {
+        const bayRef = db.ref(`voltqueue/${stationId}/bay_sessions/${bayKey}`);
+        try {
+          await bayRef.transaction((current) => {
+            if (!current || current.status !== "awaiting_vehicle_exit") {
+              return; // Nothing to clear
+            }
+            return {
+              bayId: bayKey,
+              status: "idle",
+              entryId: null,
+              uid: null,
+              vehicle: null,
+              startedAt: null,
+              completedAt: current.completedAt || firebase.database.ServerValue.TIMESTAMP,
+              updatedAt: firebase.database.ServerValue.TIMESTAMP
+            };
+          });
+        } catch {
+          // Ignore if another client already cleared it or rules reject
+        }
+      }
+    }
+  }
+
+  function sortWaitingEntries(entriesMap) {
+    const list = Object.values(entriesMap || {}).filter(
+      (entry) => entry && entry.uid && entry.status === "waiting"
+    );
+    list.sort((a, b) => {
+      const seqDiff = (Number(a.sequence) || 0) - (Number(b.sequence) || 0);
+      if (seqDiff !== 0) return seqDiff;
+      const timeDiff = (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return String(a.entryId || "").localeCompare(String(b.entryId || ""));
+    });
+    return list;
+  }
+
+  /**
+   * Compute ONLY the current authenticated user's queue position,
+   * vehicles ahead, status, and personalized M/M/2 wait time.
+   * Never exposes other users' private details or vehicles behind the user.
+   */
+  function computePersonalQueueState(entriesMap, currentUid, station, chargingEstimate = null) {
+    const availBays = station ? Number(station.availableBays) || 0 : 0;
+    const totalBays = station ? Number(station.totalBays) || 2 : 2;
+    const occBays = station ? Number(station.occupiedBays) || Math.max(0, totalBays - availBays) : 0;
+    const waitingEntries = sortWaitingEntries(entriesMap);
+    const totalWaitingCount = waitingEntries.length;
+
+    if (!currentUid) {
+      return {
+        status: "unauthenticated",
+        entryId: null,
+        assignedBayId: null,
+        totalWaitingCount,
+        queuePosition: null,
+        vehiclesAhead: 0,
+        availableBays: availBays,
+        occupiedBays: occBays,
+        totalBays,
+        waitMinutes: null,
+        waitLabel: "--",
+        vehicle: null
+      };
+    }
+
+    const allEntries = Object.values(entriesMap || {}).filter(Boolean);
+
+    // 1. Active charging entry for this UID (NOT counted in waiting queue)
+    const chargingEntry = allEntries.find(
+      (e) => e.uid === currentUid && e.status === "charging"
+    );
+    if (chargingEntry) {
+      return {
+        status: "charging",
+        entryId: chargingEntry.entryId,
+        assignedBayId: chargingEntry.bayId || null,
+        sequence: chargingEntry.sequence,
+        totalWaitingCount,
+        queuePosition: null,
+        vehiclesAhead: 0,
+        availableBays: availBays,
+        occupiedBays: occBays,
+        totalBays,
+        waitMinutes: 0,
+        waitLabel: "0 min (Charging now)",
+        vehicle: chargingEntry.vehicle || "EV"
+      };
+    }
+
+    // 2. Active waiting entry for this UID
+    const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
+    if (waitingIdx !== -1) {
+      const myEntry = waitingEntries[waitingIdx];
+      const vehiclesAhead = waitingIdx;
+      const queuePosition = waitingIdx + 1;
+      const waitInfo = window.QueueModel.estimatePersonalWaitTime({
+        vehiclesAhead,
+        availableBays: availBays,
+        occupiedBays: occBays,
+        arrivalRate: (station && station.arrivalRate) || 3.0,
+        serviceRate: (station && station.serviceRate) || 2.0,
+        avgServiceMinutes:
+          chargingEstimate && chargingEstimate.chargingMinutes
+            ? chargingEstimate.chargingMinutes
+            : null
+      });
+
+      return {
+        status: "waiting",
+        entryId: myEntry.entryId,
+        assignedBayId: null,
+        sequence: myEntry.sequence,
+        totalWaitingCount,
+        queuePosition,
+        vehiclesAhead,
+        availableBays: availBays,
+        occupiedBays: occBays,
+        totalBays,
+        waitMinutes: waitInfo.waitMinutes,
+        waitLabel: waitInfo.waitLabel,
+        serviceRate: waitInfo.serviceRate,
+        vehicle: myEntry.vehicle || "EV"
+      };
+    }
+
+    // 3. Most recent historical entry for this UID (to detect "completed" vs "cancelled")
+    const userHistory = allEntries
+      .filter((e) => e.uid === currentUid)
+      .sort((a, b) => {
+        const uDiff = (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+        if (uDiff !== 0) return uDiff;
+        return (Number(b.sequence) || 0) - (Number(a.sequence) || 0);
+      });
+
+    if (userHistory.length > 0 && userHistory[0].status === "completed") {
+      return {
+        status: "completed",
+        entryId: userHistory[0].entryId,
+        assignedBayId: userHistory[0].bayId || null,
+        sequence: userHistory[0].sequence,
+        totalWaitingCount,
+        queuePosition: null,
+        vehiclesAhead: 0,
+        availableBays: availBays,
+        occupiedBays: occBays,
+        totalBays,
+        waitMinutes: 0,
+        waitLabel: "Session completed",
+        vehicle: userHistory[0].vehicle || "EV"
+      };
+    }
+
+    return {
+      status: "not_in_queue",
+      entryId: null,
+      assignedBayId: null,
+      totalWaitingCount,
+      queuePosition: null,
+      vehiclesAhead: 0,
+      availableBays: availBays,
+      occupiedBays: occBays,
+      totalBays,
+      waitMinutes: null,
+      waitLabel: "--",
+      vehicle: null
+    };
+  }
+
+  /**
+   * Atomically join the shared Firebase station queue for the signed-in UID.
+   * Uses RTDB transactions to prevent duplicate joins and race conditions.
+   */
+  async function joinStationQueue(stationId = "station_01", vehicleLabel = "EV") {
+    if (!db || !auth || !auth.currentUser) {
+      throw new Error("Please sign in with your account to join the charging queue.");
+    }
+
+    const uid = auth.currentUser.uid;
+    const entriesRef = getQueueEntriesRef(stationId);
+    const activeRef = getUserActiveQueueRef(stationId, uid);
+    const seqRef = getNextSeqRef(stationId);
+    const cleanVehicle = String(vehicleLabel || "EV").trim().slice(0, 80) || "EV";
+
+    // Step 1: Check existing entries in queue_entries to prevent duplicates
+    const existingSnap = await entriesRef.once("value");
+    const existingMap = existingSnap.val() || {};
+    const existingActive = Object.values(existingMap).find(
+      (entry) =>
+        entry &&
+        entry.uid === uid &&
+        (entry.status === "waiting" || entry.status === "charging")
+    );
+    if (existingActive) {
+      await activeRef.set({
+        entryId: existingActive.entryId,
+        stationId,
+        status: existingActive.status,
+        sequence: existingActive.sequence,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      });
+      return { alreadyInQueue: true, entry: existingActive };
+    }
+
+    // Step 2: Atomic per-UID claim transaction to block simultaneous double-joins
+    const newEntryRef = entriesRef.push();
+    const entryId = newEntryRef.key;
+
+    const claimTx = await activeRef.transaction((current) => {
+      if (
+        current &&
+        (current.status === "waiting" ||
+          current.status === "charging" ||
+          current.status === "claiming")
+      ) {
+        return; // Abort transaction
+      }
+      return {
+        entryId,
+        stationId,
+        status: "claiming",
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      };
+    });
+
+    if (!claimTx.committed) {
+      throw new Error("You already have an active entry in the queue.");
+    }
+
+    // Step 3: Atomic monotonic sequence assignment across all simultaneous users
+    try {
+      const seqTx = await seqRef.transaction((currentSeq) => (Number(currentSeq) || 0) + 1);
+      if (!seqTx.committed) {
+        throw new Error("Could not assign queue sequence. Please try again.");
+      }
+
+      const sequence = seqTx.snapshot.val();
+      const entry = {
+        entryId,
+        uid,
+        stationId,
+        vehicle: cleanVehicle,
+        status: "waiting",
+        sequence,
+        createdAt: firebase.database.ServerValue.TIMESTAMP,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      };
+
+      await newEntryRef.set(entry);
+      await activeRef.set({
+        entryId,
+        stationId,
+        status: "waiting",
+        sequence,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      });
+
+      return { alreadyInQueue: false, entry };
+    } catch (err) {
+      // Roll back claim if sequence or write failed
+      try {
+        await activeRef.remove();
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Atomically assign an available charging bay and transition the eligible
+   * user from WAITING -> CHARGING without overwriting ESP32 sensor readings.
+   */
+  async function startChargingSession(stationId = "station_01", entryId, mergedStation, baySessionsMap = {}) {
+    if (!db || !auth || !auth.currentUser) {
+      throw new Error("Please sign in to start charging.");
+    }
+    if (!entryId) {
+      throw new Error("No queue entry found.");
+    }
+
+    const uid = auth.currentUser.uid;
+    const entriesRef = getQueueEntriesRef(stationId);
+    const entriesSnap = await entriesRef.once("value");
+    const entriesMap = entriesSnap.val() || {};
+    const waitingEntries = sortWaitingEntries(entriesMap);
+
+    if (waitingEntries.length === 0 || waitingEntries[0].uid !== uid || waitingEntries[0].entryId !== entryId) {
+      throw new Error("Only the first vehicle in the waiting queue (Position #1) can start charging.");
+    }
+
+    const myEntry = waitingEntries[0];
+    const candidateBays = (mergedStation && mergedStation.bays ? mergedStation.bays : [])
+      .map((bay, idx) => ({
+        bayKey: normalizeBayId(bay.id, idx),
+        hardwareStatus: bay.hardwareStatus || bay.status,
+        session: (baySessionsMap || {})[normalizeBayId(bay.id, idx)] || null
+      }))
+      .filter(
+        (b) =>
+          b.hardwareStatus === "Available" &&
+          (!b.session ||
+            b.session.status === "idle" ||
+            b.session.status === "awaiting_vehicle_exit")
+      );
+
+    if (candidateBays.length === 0) {
+      throw new Error("No charging bay is currently available.");
+    }
+
+    let claimedBayKey = null;
+    for (const candidate of candidateBays) {
+      const bayRef = db.ref(`voltqueue/${stationId}/bay_sessions/${candidate.bayKey}`);
+      const bayTx = await bayRef.transaction((current) => {
+        if (
+          current &&
+          (current.status === "charging" ||
+            (current.status === "awaiting_vehicle_exit" && candidate.hardwareStatus !== "Available"))
+        ) {
+          return; // Abort: bay already claimed or awaiting physical exit
+        }
+        return {
+          bayId: candidate.bayKey,
+          status: "charging",
+          entryId,
+          uid,
+          vehicle: myEntry.vehicle || "EV",
+          startedAt: firebase.database.ServerValue.TIMESTAMP,
+          completedAt: null,
+          updatedAt: firebase.database.ServerValue.TIMESTAMP
+        };
+      });
+
+      if (bayTx.committed) {
+        claimedBayKey = candidate.bayKey;
+        break;
+      }
+    }
+
+    if (!claimedBayKey) {
+      throw new Error("Both charging bays are currently occupied or claimed by another user.");
+    }
+
+    const entryRef = db.ref(`voltqueue/${stationId}/queue_entries/${entryId}`);
+    const activeRef = getUserActiveQueueRef(stationId, uid);
+
+    try {
+      const entryTx = await entryRef.transaction((current) => {
+        if (!current || current.uid !== uid || current.status !== "waiting") {
+          return; // Abort
+        }
+        return {
+          ...current,
+          status: "charging",
+          bayId: claimedBayKey,
+          startedAt: firebase.database.ServerValue.TIMESTAMP,
+          updatedAt: firebase.database.ServerValue.TIMESTAMP
+        };
+      });
+
+      if (!entryTx.committed) {
+        throw new Error("Queue entry could not be moved to charging.");
+      }
+
+      const updatedEntry = entryTx.snapshot.val();
+      await activeRef.set({
+        entryId,
+        stationId,
+        status: "charging",
+        bayId: claimedBayKey,
+        sequence: updatedEntry.sequence,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      });
+
+      return { bayId: claimedBayKey, entry: updatedEntry };
+    } catch (err) {
+      // Roll back claimed bay if queue entry transition failed
+      try {
+        await db.ref(`voltqueue/${stationId}/bay_sessions/${claimedBayKey}`).transaction((current) => {
+          if (current && current.uid === uid && current.entryId === entryId) {
+            return {
+              bayId: claimedBayKey,
+              status: "idle",
+              entryId: null,
+              uid: null,
+              vehicle: null,
+              startedAt: null,
+              completedAt: null,
+              updatedAt: firebase.database.ServerValue.TIMESTAMP
+            };
+          }
+          return;
+        });
+      } catch {
+        // Ignore rollback errors
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Complete the user's charging session, record completedAt, and release the
+   * assigned bay in bay_sessions ONLY if hardware sensor verifies bay is EMPTY.
+   * Never overwrites voltqueue/{stationId}/current.
+   */
+  async function completeChargingSession(stationId = "station_01", entryId, assignedBayId = null) {
+    if (!db || !auth || !auth.currentUser) {
+      throw new Error("Please sign in to complete charging.");
+    }
+    if (!entryId) {
+      throw new Error("No active charging entry found.");
+    }
+
+    const uid = auth.currentUser.uid;
+    const entryRef = db.ref(`voltqueue/${stationId}/queue_entries/${entryId}`);
+    const activeRef = getUserActiveQueueRef(stationId, uid);
+
+    const entryTx = await entryRef.transaction((current) => {
+      if (!current || current.uid !== uid || current.status !== "charging") {
+        return; // Abort
+      }
+      return {
+        ...current,
+        status: "completed",
+        completedAt: firebase.database.ServerValue.TIMESTAMP,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      };
+    });
+
+    if (!entryTx.committed) {
+      throw new Error("Charging session could not be completed (status already changed).");
+    }
+
+    const updatedEntry = entryTx.snapshot.val();
+    const bayKey = assignedBayId || updatedEntry.bayId || null;
+
+    await activeRef.set({
+      entryId,
+      stationId,
+      status: "completed",
+      bayId: bayKey,
+      sequence: updatedEntry.sequence,
+      completedAt: firebase.database.ServerValue.TIMESTAMP,
+      updatedAt: firebase.database.ServerValue.TIMESTAMP
+    });
+
+    let sensorCleared = false;
+    if (bayKey) {
+      try {
+        const sensorSnap = await db.ref(`voltqueue/${stationId}/current/${bayKey}/status`).once("value");
+        const sensorStatus = String(sensorSnap.val() || "").toUpperCase();
+        sensorCleared = sensorStatus === "EMPTY";
+      } catch {
+        sensorCleared = false;
+      }
+
+      const nextBayStatus = sensorCleared ? "idle" : "awaiting_vehicle_exit";
+      const bayRef = db.ref(`voltqueue/${stationId}/bay_sessions/${bayKey}`);
+
+      await bayRef.transaction((current) => {
+        if (current && current.uid && current.uid !== uid) {
+          return; // Do not touch another user's session
+        }
+        return {
+          bayId: bayKey,
+          status: nextBayStatus,
+          entryId: sensorCleared ? null : entryId,
+          uid: null,
+          vehicle: null,
+          startedAt: current ? current.startedAt || null : null,
+          completedAt: firebase.database.ServerValue.TIMESTAMP,
+          updatedAt: firebase.database.ServerValue.TIMESTAMP
+        };
+      });
+    }
+
+    return { entry: updatedEntry, bayId: bayKey, sensorCleared };
+  }
+
+  /**
+   * Cancel/leave the waiting queue for the current user.
+   */
+  async function leaveStationQueue(stationId = "station_01", entryId) {
+    if (!db || !auth || !auth.currentUser) {
+      throw new Error("Please sign in to leave the queue.");
+    }
+    if (!entryId) {
+      throw new Error("No active queue entry found.");
+    }
+
+    const uid = auth.currentUser.uid;
+    const entryRef = db.ref(`voltqueue/${stationId}/queue_entries/${entryId}`);
+    const activeRef = getUserActiveQueueRef(stationId, uid);
+
+    const tx = await entryRef.transaction((current) => {
+      if (!current || current.uid !== uid || current.status !== "waiting") {
+        return; // Only waiting entries can leave queue
+      }
+      return {
+        ...current,
+        status: "cancelled",
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      };
+    });
+
+    if (!tx.committed) {
+      throw new Error("Queue entry could not be cancelled.");
+    }
+
+    await activeRef.remove();
+    return tx.snapshot.val();
+  }
+
+  /**
+   * Real-time Firebase RTDB listener for the shared station queue.
+   * Fires immediately across all connected users whenever any entry changes.
+   */
+  function subscribeToStationQueue(stationId = "station_01", onQueueUpdate) {
+    if (!db) {
+      return () => { };
+    }
+
+    const entriesRef = getQueueEntriesRef(stationId);
+    const handleSnapshot = (snapshot) => {
+      onQueueUpdate(snapshot.val() || {});
+    };
+
+    entriesRef.on("value", handleSnapshot, (error) => {
+      console.error("Firebase queue listener error:", error);
+    });
+
+    return () => {
+      entriesRef.off("value", handleSnapshot);
+    };
+  }
+
+  /**
+   * Real-time Firebase RTDB listener for charging bay software sessions.
+   */
+  function subscribeToBaySessions(stationId = "station_01", onBaySessionsUpdate) {
+    if (!db) {
+      return () => { };
+    }
+
+    const baySessionsRef = getBaySessionsRef(stationId);
+    const handleSnapshot = (snapshot) => {
+      onBaySessionsUpdate(snapshot.val() || {});
+    };
+
+    baySessionsRef.on("value", handleSnapshot, (error) => {
+      console.error("Firebase bay sessions listener error:", error);
+    });
+
+    return () => {
+      baySessionsRef.off("value", handleSnapshot);
     };
   }
 
@@ -473,6 +1176,15 @@ window.FirebaseSensorService = (function () {
     getAuth,
     loadStationState,
     subscribeToSensors,
+    mergeStationBayStates,
+    syncClearedAwaitingBays,
+    computePersonalQueueState,
+    joinStationQueue,
+    startChargingSession,
+    completeChargingSession,
+    leaveStationQueue,
+    subscribeToStationQueue,
+    subscribeToBaySessions,
     login,
     signup,
     logout,

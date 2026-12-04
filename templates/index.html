@@ -214,8 +214,8 @@
             </svg>
           </div>
           <div>
-            <span class="kpi-label">Vehicles in Queue</span>
-            <strong class="kpi-value" id="kpiQueueCount">1</strong>
+            <span class="kpi-label" id="kpiQueueLabel">Total Waiting Queue</span>
+            <strong class="kpi-value" id="kpiQueueCount">--</strong>
           </div>
         </article>
 
@@ -227,11 +227,61 @@
             </svg>
           </div>
           <div>
-            <span class="kpi-label">Estimated Wait Time</span>
-            <strong class="kpi-value" id="kpiWaitTime">Approx. 15 min</strong>
+            <span class="kpi-label" id="kpiWaitLabel">Your Est. Wait Time</span>
+            <strong class="kpi-value" id="kpiWaitTime">--</strong>
           </div>
         </article>
       </div>
+
+      <!-- Dedicated Personal Queue Status Card -->
+      <article class="card personal-queue-card" id="personalQueueCard">
+        <div class="card-header">
+          <div>
+            <h3>YOUR QUEUE STATUS</h3>
+            <span class="tiny-note muted" id="personalQueueSubtitle">Shared live station queue &bull; Updates automatically</span>
+          </div>
+          <span class="badge badge-neutral" id="personalQueueStatusBadge">Not in Queue</span>
+        </div>
+        <div class="card-body">
+          <div class="personal-queue-grid" id="personalQueueGrid">
+            <div class="detail-chip">
+              <span>Total Vehicles Waiting</span>
+              <strong id="personalTotalWaiting">--</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Your Queue Position</span>
+              <strong id="personalQueuePosition">--</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Vehicles Ahead</span>
+              <strong id="personalVehiclesAhead">--</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Estimated Wait</span>
+              <strong id="personalEstimatedWait">--</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Available Bays</span>
+              <strong id="personalAvailableBays">--</strong>
+            </div>
+            <div class="detail-chip">
+              <span>Status</span>
+              <strong id="personalQueueStatusText">Not in Queue</strong>
+            </div>
+          </div>
+          <p class="muted small-note" id="personalQueueMessage" style="margin-top: 12px; margin-bottom: 0;">
+            Join the shared station queue to track your live position and estimated waiting time.
+          </p>
+          <div class="form-error-box hidden" id="personalQueueError" style="margin-top: 10px;"></div>
+          <div class="personal-queue-actions" id="personalQueueActions">
+            <button type="button" class="btn btn-primary btn-sm" id="joinQueueBtn">Join Queue</button>
+            <button type="button" class="btn btn-primary btn-sm hidden" id="startChargingBtn">Start Charging</button>
+            <button type="button" class="btn btn-primary btn-sm hidden" id="completeChargingBtn">Complete Charging</button>
+            <button type="button" class="btn btn-outline btn-sm hidden" id="leaveQueueBtn">Leave Queue</button>
+            <button type="button" class="btn btn-primary btn-sm hidden" id="guestQueueLoginBtn">Sign In to Join Queue</button>
+          </div>
+        </div>
+      </article>
 
       <!-- 2 Charging Bays Grid -->
       <div class="subsection-title">
@@ -381,7 +431,7 @@
               <!-- Separate Time Breakdown (Task 7) -->
               <div class="session-breakdown" id="sessionBreakdownBox">
                 <div class="breakdown-row">
-                  <span>1. Est. Wait Before Charging (M/M/2)</span>
+                  <span>1. Est. Wait Before Charging</span>
                   <strong id="sessionWaitTime">--</strong>
                 </div>
                 <div class="breakdown-row">
@@ -401,75 +451,53 @@
         </div>
       </article>
 
-
-      <!-- LIVE HARDWARE SENSOR READINGS -->
-      <div class="subsection-title">
-        <h2>Live Hardware Monitoring</h2>
-        <span class="badge badge-available" id="sensorLiveBadge">Waiting for Data</span>
-      </div>
-
-      <div class="kpi-grid">
-
-        <article class="kpi-card kpi-green">
-          <div>
-            <span class="kpi-label">Entry Count</span>
-            <strong class="kpi-value" id="sensorEntryCount">--</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-blue">
-          <div>
-            <span class="kpi-label">Exit Count</span>
-            <strong class="kpi-value" id="sensorExitCount">--</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-teal">
-          <div>
-            <span class="kpi-label">Bay 1 Distance</span>
-            <strong class="kpi-value" id="bay1Distance">-- cm</strong>
-          </div>
-        </article>
-
-        <article class="kpi-card kpi-amber">
-          <div>
-            <span class="kpi-label">Bay 2 Distance</span>
-            <strong class="kpi-value" id="bay2Distance">-- cm</strong>
-          </div>
-        </article>
-
-      </div>
-
-      <article class="card">
+      <!-- Hybrid ML + M/M/2 Waiting-Time Prediction Card -->
+      <article class="card hybrid-prediction-card" id="hybridPredictionCard">
         <div class="card-header">
-          <h3>Hardware Controller Status</h3>
-          <span class="badge badge-info" id="servoStatus">--</span>
+          <div>
+            <h3>Waiting Time Intelligence</h3>
+            <span class="muted small-note">Real-time 2-bay Erlang-C (M/M/2) + Random Forest ML</span>
+          </div>
+          <span class="badge badge-info" id="hybridPredictionBadge">Hybrid Prediction: M/M/2 + Random Forest</span>
         </div>
         <div class="card-body">
-          <p id="sensorLastUpdate">Waiting for sensor readings...</p>
+          <div class="hybrid-metrics-grid">
+            <div class="hybrid-metric-box highlight">
+              <span class="hybrid-metric-label">Predicted Waiting Time</span>
+              <strong class="hybrid-metric-value" id="hybridFinalWait">--</strong>
+            </div>
+            <div class="hybrid-metric-box">
+              <span class="hybrid-metric-label">M/M/2 prediction</span>
+              <strong class="hybrid-metric-value" id="hybridMm2Wait">--</strong>
+            </div>
+            <div class="hybrid-metric-box">
+              <span class="hybrid-metric-label">ML prediction</span>
+              <strong class="hybrid-metric-value" id="hybridMlWait">--</strong>
+            </div>
+          </div>
         </div>
       </article>
 
 
-      <!-- Dashboard Lower Strip: Sensor Queue Note + Station Summary -->
+      <!-- Dashboard Lower Strip: Queue Info + Station Summary -->
       <div class="dashboard-lower-grid">
         <article class="card">
           <div class="card-header">
-            <h3>Automatic Queue Detection</h3>
-            <span class="badge badge-info" id="queueMethodBadge">Sensor-Detected</span>
+            <h3>Queue &amp; Turn Summary</h3>
+            <span class="badge badge-info" id="queueMethodBadge">Live Queue</span>
           </div>
           <div class="card-body">
             <p id="dashboardQueueExplanation" class="muted small-note">
-              Queue length is detected automatically by station sensors &mdash; no manual check-in is needed.
+              Your queue position updates automatically in real time as vehicles ahead start charging or leave.
             </p>
             <div class="station-detail-grid">
               <div class="detail-chip">
-                <span>Vehicles Waiting</span>
-                <strong id="summaryQueueCount">1 waiting</strong>
+                <span>Your Position</span>
+                <strong id="summaryQueueCount">--</strong>
               </div>
               <div class="detail-chip">
-                <span>Estimated Wait</span>
-                <strong id="summaryWaitLabel">Approx. 15 min</strong>
+                <span>Your Estimated Wait</span>
+                <strong id="summaryWaitLabel">--</strong>
               </div>
             </div>
           </div>

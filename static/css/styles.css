@@ -1378,14 +1378,35 @@ code {
   color: var(--primary-dark);
 }
 
+.personal-queue-card {
+  margin-top: 20px;
+}
+
+.personal-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.personal-queue-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 @media (max-width: 960px) {
   .estimator-grid {
     grid-template-columns: 1fr;
   }
+  .personal-queue-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 @media (max-width: 640px) {
-  .manual-fields-grid {
+  .manual-fields-grid,
+  .personal-queue-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1627,6 +1648,56 @@ code {
   gap: 8px;
 }
 
+/* ==================== HYBRID ML + M/M/2 PREDICTION ==================== */
+.hybrid-prediction-card {
+  margin-bottom: 18px;
+  border-color: #a7f3d0;
+}
+
+.hybrid-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.hybrid-metric-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hybrid-metric-box.highlight {
+  background: var(--primary-soft);
+  border-color: #6ee7b7;
+}
+
+.hybrid-metric-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.hybrid-metric-box.highlight .hybrid-metric-label {
+  color: #065f46;
+}
+
+.hybrid-metric-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.hybrid-metric-box.highlight .hybrid-metric-value {
+  color: #047857;
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 960px) {
   .kpi-grid {
@@ -1661,6 +1732,7 @@ code {
   .kpi-grid,
   .bays-grid,
   .mm4-metrics-grid,
+  .hybrid-metrics-grid,
   .station-detail-grid,
   .journey-inputs-row {
     grid-template-columns: 1fr;

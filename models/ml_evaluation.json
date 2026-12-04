@@ -1,0 +1,199 @@
+{
+  "dataset": {
+    "filename": "voltqueue_5_month_synthetic_dataset_5min.csv",
+    "is_synthetic": true,
+    "note": "Model trained on 5-month synthetic dataset at 5-minute intervals; not real hardware history.",
+    "total_rows": 44064,
+    "train_rows": 35251,
+    "validation_rows_for_alpha": 7051,
+    "test_rows": 8813,
+    "train_range": [
+      "2026-07-04 00:00:00",
+      "2026-11-03 09:30:00"
+    ],
+    "test_range": [
+      "2026-11-03 09:35:00",
+      "2026-12-03 23:55:00"
+    ]
+  },
+  "features": {
+    "numeric": [
+      "queue_count",
+      "occupied_bays",
+      "available_bays",
+      "bay1_distance_cm",
+      "bay2_distance_cm",
+      "arrival_rate_vehicles_per_hour_rolling_60min",
+      "avg_charging_minutes",
+      "hour_of_day",
+      "day_of_week",
+      "is_weekend"
+    ],
+    "categorical": [
+      "bay1_status",
+      "bay2_status"
+    ],
+    "excluded_from_ml": [
+      "mm2_wait_estimate_minutes",
+      "actual_wait_minutes_synthetic_target",
+      "timestamp",
+      "record_type"
+    ]
+  },
+  "metrics_on_chronological_test_set": {
+    "random_forest_ml": {
+      "mae": 6.7031,
+      "rmse": 11.2034,
+      "r2": 0.9387
+    },
+    "mm2_baseline": {
+      "mae": 13.0417,
+      "rmse": 24.6297,
+      "r2": 0.7039
+    },
+    "mm2_queue_model_fn": {
+      "mae": 13.0995,
+      "rmse": 24.7745,
+      "r2": 0.7004
+    },
+    "hybrid_mm2_plus_ml": {
+      "mae": 6.8968,
+      "rmse": 11.357,
+      "r2": 0.937
+    }
+  },
+  "hybrid_combination": {
+    "formula": "final_wait = alpha * mm2_wait + (1 - alpha) * ml_wait",
+    "recommended_alpha": 0.1,
+    "selection_method": "Selected alpha=0.1 via chronological validation grid search constrained to hybrid band [0.10, 0.50] (validation MAE=7.7118 min on 7051 rows so both M/M/2 and RF actively contribute).",
+    "validation_alpha_grid": [
+      {
+        "alpha": 0.0,
+        "mae": 7.629,
+        "rmse": 13.4086,
+        "r2": 0.9511
+      },
+      {
+        "alpha": 0.05,
+        "mae": 7.6392,
+        "rmse": 13.3267,
+        "r2": 0.9517
+      },
+      {
+        "alpha": 0.1,
+        "mae": 7.7118,
+        "rmse": 13.3341,
+        "r2": 0.9517
+      },
+      {
+        "alpha": 0.15,
+        "mae": 7.845,
+        "rmse": 13.4307,
+        "r2": 0.951
+      },
+      {
+        "alpha": 0.2,
+        "mae": 8.0278,
+        "rmse": 13.6147,
+        "r2": 0.9496
+      },
+      {
+        "alpha": 0.25,
+        "mae": 8.2494,
+        "rmse": 13.8825,
+        "r2": 0.9476
+      },
+      {
+        "alpha": 0.3,
+        "mae": 8.4914,
+        "rmse": 14.2294,
+        "r2": 0.945
+      },
+      {
+        "alpha": 0.35,
+        "mae": 8.7548,
+        "rmse": 14.6499,
+        "r2": 0.9417
+      },
+      {
+        "alpha": 0.4,
+        "mae": 9.0361,
+        "rmse": 15.1376,
+        "r2": 0.9377
+      },
+      {
+        "alpha": 0.45,
+        "mae": 9.3311,
+        "rmse": 15.6865,
+        "r2": 0.9331
+      },
+      {
+        "alpha": 0.5,
+        "mae": 9.6342,
+        "rmse": 16.2903,
+        "r2": 0.9279
+      },
+      {
+        "alpha": 0.55,
+        "mae": 9.944,
+        "rmse": 16.9432,
+        "r2": 0.922
+      },
+      {
+        "alpha": 0.6,
+        "mae": 10.2619,
+        "rmse": 17.6396,
+        "r2": 0.9155
+      },
+      {
+        "alpha": 0.65,
+        "mae": 10.586,
+        "rmse": 18.3747,
+        "r2": 0.9083
+      },
+      {
+        "alpha": 0.7,
+        "mae": 10.9158,
+        "rmse": 19.144,
+        "r2": 0.9004
+      },
+      {
+        "alpha": 0.75,
+        "mae": 11.2506,
+        "rmse": 19.9435,
+        "r2": 0.8919
+      },
+      {
+        "alpha": 0.8,
+        "mae": 11.5897,
+        "rmse": 20.7697,
+        "r2": 0.8828
+      },
+      {
+        "alpha": 0.85,
+        "mae": 11.9329,
+        "rmse": 21.6197,
+        "r2": 0.873
+      },
+      {
+        "alpha": 0.9,
+        "mae": 12.2799,
+        "rmse": 22.4906,
+        "r2": 0.8626
+      },
+      {
+        "alpha": 0.95,
+        "mae": 12.6318,
+        "rmse": 23.3802,
+        "r2": 0.8515
+      },
+      {
+        "alpha": 1.0,
+        "mae": 12.9884,
+        "rmse": 24.2864,
+        "r2": 0.8397
+      }
+    ]
+  },
+  "trained_at": "2026-12-04T17:32:59"
+}

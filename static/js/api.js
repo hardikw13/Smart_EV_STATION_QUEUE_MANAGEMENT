@@ -54,11 +54,27 @@ window.EVApi = (function () {
     });
   }
 
+  async function predictHybridWait(payload) {
+    return await request("/api/predict/wait", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+  }
+
+  async function logSessionHistory(payload) {
+    return await request("/api/history/session", {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+  }
+
   return {
     getState,
     searchCars,
     login,
     signup,
-    updateProfile
+    updateProfile,
+    predictHybridWait,
+    logSessionHistory
   };
 })();

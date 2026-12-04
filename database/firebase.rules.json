@@ -1,0 +1,40 @@
+{
+  "rules": {
+    "voltqueue": {
+      "$stationId": {
+        "current": {
+          ".read": "auth != null",
+          ".write": false
+        },
+        "queue_meta": {
+          "next_seq": {
+            ".read": "auth != null",
+            ".write": "auth != null && newData.isNumber() && ((!data.exists() && newData.val() === 1) || (data.exists() && newData.val() === data.val() + 1))"
+          }
+        },
+        "user_active_queue": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".write": "auth != null && auth.uid === $uid"
+          }
+        },
+        "bay_sessions": {
+          ".read": "auth != null",
+          "$bayId": {
+            ".write": "auth != null && (((!data.exists() || data.child('status').val() === 'idle' || (data.child('status').val() === 'awaiting_vehicle_exit' && root.child('voltqueue/' + $stationId + '/current/' + $bayId + '/status').val() === 'EMPTY')) && newData.child('status').val() === 'charging' && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid && (newData.child('status').val() === 'awaiting_vehicle_exit' || (newData.child('status').val() === 'idle' && root.child('voltqueue/' + $stationId + '/current/' + $bayId + '/status').val() === 'EMPTY'))) || (data.exists() && data.child('status').val() === 'awaiting_vehicle_exit' && newData.child('status').val() === 'idle' && root.child('voltqueue/' + $stationId + '/current/' + $bayId + '/status').val() === 'EMPTY'))"
+          }
+        },
+        "queue_entries": {
+          ".indexOn": ["uid", "status", "sequence"],
+          ".read": "auth != null",
+          "$entryId": {
+            ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('status').val() === 'waiting' && !newData.hasChild('email') && !newData.hasChild('phone') && !newData.hasChild('password')) || (data.exists() && data.child('uid').val() === auth.uid && newData.child('uid').val() === auth.uid && newData.child('sequence').val() === data.child('sequence').val()))",
+            "status": {
+              ".validate": "newData.isString() && (newData.val() === 'waiting' || newData.val() === 'charging' || newData.val() === 'completed' || newData.val() === 'cancelled')"
+            }
+          }
+        }
+      }
+    }
+  }
+}

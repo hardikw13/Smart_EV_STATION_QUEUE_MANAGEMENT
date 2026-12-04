@@ -1,0 +1,62 @@
+{
+  "is_synthetic_dataset": true,
+  "trained_at": "2026-12-04T17:32:59",
+  "feature_importances": [
+    {
+      "feature": "queue_count",
+      "importance": 0.964123
+    },
+    {
+      "feature": "hour_of_day",
+      "importance": 0.006084
+    },
+    {
+      "feature": "occupied_bays",
+      "importance": 0.006038
+    },
+    {
+      "feature": "bay2_distance_cm",
+      "importance": 0.005895
+    },
+    {
+      "feature": "bay1_distance_cm",
+      "importance": 0.005687
+    },
+    {
+      "feature": "available_bays",
+      "importance": 0.004301
+    },
+    {
+      "feature": "day_of_week",
+      "importance": 0.004051
+    },
+    {
+      "feature": "arrival_rate_vehicles_per_hour_rolling_60min",
+      "importance": 0.003578
+    },
+    {
+      "feature": "is_weekend",
+      "importance": 0.000244
+    },
+    {
+      "feature": "avg_charging_minutes",
+      "importance": 0.0
+    },
+    {
+      "feature": "bay1_status_EMPTY",
+      "importance": 0.0
+    },
+    {
+      "feature": "bay1_status_OCCUPIED",
+      "importance": 0.0
+    },
+    {
+      "feature": "bay2_status_EMPTY",
+      "importance": 0.0
+    },
+    {
+      "feature": "bay2_status_OCCUPIED",
+      "importance": 0.0
+    }
+  ]
+}
