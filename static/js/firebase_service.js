@@ -93,49 +93,130 @@ window.FirebaseSensorService = (function () {
    * Load station & bay sensor state.
    * Firebase station-data reading will be connected separately.
    */
+
+  /**
+   * Load station and bay sensor data from Firebase.
+   */
   async function loadStationState() {
-    if (isFirebaseConfigured()) {
-      // TODO: Read station data from Firebase Realtime Database.
-    }
-
     try {
-      const backendData = await window.EVApi.getState();
-      const stations = (backendData.stations || []).map(normalizeStation);
-      const isLiveIot = Boolean(
-        backendData.meta && backendData.meta.iotConnected
-      );
+      if (!db) {
+        throw new Error("Firebase Database is not initialized");
+      }
 
-      return {
-        meta: {
-          dataSource: isLiveIot ? "iot" : "demo",
-          isDemo: !isLiveIot,
-          firebaseConfigured: isFirebaseConfigured(),
-          iotConnected: isLiveIot,
-          mapConfigured: isMapConfigured(),
-          lastUpdated:
-            (backendData.meta && backendData.meta.lastUpdated) ||
-            formatCurrentTime()
-        },
-        stations
+      // Read actual ESP32 sensor data
+      const snapshot = await db
+        .ref("voltqueue/station_01/current")
+        .once("value");
+
+      const raw = snapshot.val();
+
+      if (!raw || !raw.bay1 || !raw.bay2) {
+        throw new Error("Station sensor data not found");
+      }
+
+      // Convert Firebase status to website status
+      function getBayStatus(bay) {
+        const status = String(bay.status || "").toUpperCase();
+
+        if (status === "EMPTY") return "Available";
+
+        return "Occupied";
+      }
+
+      const rawStation = {
+        id: "station_01",
+        name: "VoltQueue Charging Station",
+        location: "VoltQueue Prototype Station",
+
+        bays: [
+          {
+            id: "bay1",
+            name: "Charging Bay 1",
+            status: getBayStatus(raw.bay1),
+            distanceCm: Number(raw.bay1.distance_cm) || 0
+          },
+          {
+            id: "bay2",
+            name: "Charging Bay 2",
+            status: getBayStatus(raw.bay2),
+            distanceCm: Number(raw.bay2.distance_cm) || 0
+          }
+        ],
+
+        queueCount: Math.max(0, Number(raw.queue) || 0),
+        entryCount: Number(raw.entry) || 0,
+        exitCount: Number(raw.exit) || 0,
+        servoStatus: raw.servo || "UNKNOWN"
       };
-    } catch (err) {
-      const fallbackStations = JSON.parse(
-        JSON.stringify(window.SAMPLE_DATA.stations)
-      ).map(normalizeStation);
+
+      const station = normalizeStation(rawStation);
 
       return {
         meta: {
-          dataSource: "demo",
-          isDemo: true,
+          dataSource: "firebase",
+          isDemo: false,
           firebaseConfigured: isFirebaseConfigured(),
+
+          // Firebase read successful; hardware heartbeat
+          // is not independently verified.
           iotConnected: false,
+
           mapConfigured: isMapConfigured(),
-          lastUpdated: `Demo Snapshot (${formatCurrentTime()})`
+          lastUpdated: formatCurrentTime()
         },
-        stations: fallbackStations
+        stations: [station]
       };
+
+    } catch (err) {
+      console.error("Firebase sensor read failed:", err);
+
+      // Fallback to existing backend
+      try {
+        const backendData = await window.EVApi.getState();
+
+        const stations = (backendData.stations || [])
+          .map(normalizeStation);
+
+        const isLiveIot = Boolean(
+          backendData.meta && backendData.meta.iotConnected
+        );
+
+        return {
+          meta: {
+            dataSource: isLiveIot ? "iot" : "demo",
+            isDemo: !isLiveIot,
+            firebaseConfigured: isFirebaseConfigured(),
+            iotConnected: isLiveIot,
+            mapConfigured: isMapConfigured(),
+            lastUpdated:
+              (backendData.meta && backendData.meta.lastUpdated) ||
+              formatCurrentTime()
+          },
+          stations
+        };
+
+      } catch (backendError) {
+        console.error("Backend read failed:", backendError);
+
+        const fallbackStations = JSON.parse(
+          JSON.stringify(window.SAMPLE_DATA.stations)
+        ).map(normalizeStation);
+
+        return {
+          meta: {
+            dataSource: "demo",
+            isDemo: true,
+            firebaseConfigured: isFirebaseConfigured(),
+            iotConnected: false,
+            mapConfigured: isMapConfigured(),
+            lastUpdated: `Demo Snapshot (${formatCurrentTime()})`
+          },
+          stations: fallbackStations
+        };
+      }
     }
   }
+
 
   const PREFS_KEY_PREFIX = "voltqueue_ev_prefs_";
 
@@ -277,7 +358,7 @@ window.FirebaseSensorService = (function () {
    */
   function onAuthStateChanged(callback) {
     if (!auth) {
-      return () => {};
+      return () => { };
     }
     return auth.onAuthStateChanged((fbUser) => {
       callback(fbUser ? buildAppUser(fbUser) : null);
@@ -296,13 +377,87 @@ window.FirebaseSensorService = (function () {
   /**
    * Subscribe hook for future Firebase real-time sensor updates.
    */
+
+  /**
+   * Subscribe to real-time Firebase sensor updates.
+   */
   function subscribeToSensors(onUpdate) {
-    if (isFirebaseConfigured()) {
-      // TODO: Add Firebase Realtime Database listener here.
+    if (!db) {
+      console.error("Firebase Database is not initialized");
+      return () => { };
     }
 
-    return () => { };
+    const stationRef = db.ref(
+      "voltqueue/station_01/current"
+    );
+
+    const handleUpdate = (snapshot) => {
+      const raw = snapshot.val();
+
+      if (!raw || !raw.bay1 || !raw.bay2) {
+        console.warn("Invalid Firebase sensor data");
+        return;
+      }
+
+      function getBayStatus(bay) {
+        const status = String(bay.status || "").toUpperCase();
+
+        return status === "EMPTY"
+          ? "Available"
+          : "Occupied";
+      }
+
+      const rawStation = {
+        id: "station_01",
+        name: "VoltQueue Charging Station",
+        location: "VoltQueue Prototype Station",
+
+        bays: [
+          {
+            id: "bay1",
+            name: "Charging Bay 1",
+            status: getBayStatus(raw.bay1),
+            distanceCm: Number(raw.bay1.distance_cm) || 0
+          },
+          {
+            id: "bay2",
+            name: "Charging Bay 2",
+            status: getBayStatus(raw.bay2),
+            distanceCm: Number(raw.bay2.distance_cm) || 0
+          }
+        ],
+
+        queueCount: Math.max(0, Number(raw.queue) || 0),
+        entryCount: Number(raw.entry) || 0,
+        exitCount: Number(raw.exit) || 0,
+        servoStatus: raw.servo || "UNKNOWN"
+      };
+
+      const station = normalizeStation(rawStation);
+
+      onUpdate({
+        meta: {
+          dataSource: "firebase",
+          isDemo: false,
+          firebaseConfigured: isFirebaseConfigured(),
+          iotConnected: false,
+          mapConfigured: isMapConfigured(),
+          lastUpdated: formatCurrentTime()
+        },
+        stations: [station]
+      });
+    };
+
+    stationRef.on("value", handleUpdate, (error) => {
+      console.error("Firebase listener error:", error);
+    });
+
+    // Stop listening when no longer required
+    return () => {
+      stationRef.off("value", handleUpdate);
+    };
   }
+
 
   function formatCurrentTime() {
     return new Date().toLocaleTimeString([], {

@@ -18,6 +18,8 @@
 (function () {
   const STORAGE_USER_KEY = "voltqueue_demo_user";
   const STORAGE_GUEST_KEY = "voltqueue_guest_mode";
+  const STORAGE_CAR_SESSION_KEY = "voltqueue_selected_car_session";
+  const STORAGE_USER_CAR_PREFIX = "voltqueue_user_car_";
 
   let leafletMap = null;
   let leafletLayerGroup = null;
@@ -37,6 +39,9 @@
     activeSection: "auth",
     user: loadSavedUser(),
     isGuest: loadGuestMode(),
+    signupSelectedCar: null,
+    isChangingCar: false,
+    carSession: loadCarSession(),
     location: {
       status: "idle", // idle | requesting | granted | denied | unsupported
       coords: null,
@@ -64,6 +69,7 @@
     bindNavigation();
     bindAuthHandlers();
     bindStationHandlers();
+    bindCarEstimatorHandlers();
     bindModalHandlers();
 
     // User flow: after login/guest, open station search + map directly
@@ -79,6 +85,7 @@
 
       if (fbUser) {
         saveUser(fbUser);
+        hydrateSelectedCarFromUser(fbUser);
         if (state.activeSection === "auth") {
           switchSection("stations");
         }
@@ -92,7 +99,17 @@
       }
     });
 
+    if (state.user) {
+      hydrateSelectedCarFromUser(state.user);
+    }
+
     loadAppState();
+    // Automatically refresh station data every 3 seconds
+    setInterval(() => {
+      if (!document.hidden) {
+        loadAppState();
+      }
+    }, 3000);
   });
 
   function loadSavedUser() {
@@ -135,17 +152,161 @@
     }
   }
 
-  async function loadAppState() {
-    const data = await window.FirebaseSensorService.loadStationState();
-    state.meta = data.meta || state.meta;
-    state.stations = data.stations || [];
+  function loadCarSession() {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_CAR_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          selectedCar: parsed.selectedCar || null,
+          chargerType: parsed.chargerType || "AC",
+          chargerPowerKw: parsed.chargerPowerKw != null ? parsed.chargerPowerKw : null,
+          currentSoc: parsed.currentSoc != null ? parsed.currentSoc : "",
+          targetSoc: parsed.targetSoc != null ? parsed.targetSoc : "",
+          chargingEstimate: parsed.chargingEstimate || null
+        };
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    return {
+      selectedCar: null,
+      chargerType: "AC",
+      chargerPowerKw: null,
+      currentSoc: "",
+      targetSoc: "",
+      chargingEstimate: null
+    };
+  }
 
-    if (!state.stations.some((s) => s.id === state.selectedStationId) && state.stations.length > 0) {
-      state.selectedStationId = state.stations[0].id;
+  function saveCarSession() {
+    try {
+      sessionStorage.setItem(STORAGE_CAR_SESSION_KEY, JSON.stringify(state.carSession));
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+
+  function getUserCarStorageKey(user) {
+    if (!user) return null;
+    const identity = user.uid || user.email;
+    return identity ? `${STORAGE_USER_CAR_PREFIX}${identity}` : null;
+  }
+
+  function saveUserCarRecord(user, car) {
+    const key = getUserCarStorageKey(user);
+    if (!key || !car) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(car));
+    } catch {
+      // Ignore localStorage errors
+    }
+  }
+
+  function loadUserCarRecord(user) {
+    const key = getUserCarStorageKey(user);
+    if (!key) return null;
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function hydrateSelectedCarFromUser(user) {
+    if (!user || state.carSession.selectedCar) return;
+
+    const savedCar = loadUserCarRecord(user);
+    if (savedCar && savedCar.manufacturer && savedCar.model) {
+      state.carSession.selectedCar = savedCar;
+      state.isChangingCar = false;
+      recomputeChargingIfReady();
+      saveCarSession();
+      renderCarEstimator();
+      renderDashboard();
+      return;
     }
 
-    renderAll();
+    const rawVehicle = (user.vehicle || "").trim();
+    if (!rawVehicle || rawVehicle === "EV Vehicle" || rawVehicle === "EV Hatchback") {
+      return;
+    }
+
+    const searchTerm = rawVehicle.replace(/\([^)]*\)/g, "").trim();
+    if (!searchTerm) return;
+
+    try {
+      const data = await window.EVApi.searchCars(searchTerm);
+      const cars = deduplicateCars(data.cars || []);
+      if (cars.length === 0) return;
+
+      const matched =
+        cars.find((c) => {
+          const full = `${c.manufacturer} ${c.model}${c.variant ? ` (${c.variant})` : ""}`;
+          return full.toLowerCase() === rawVehicle.toLowerCase();
+        }) || cars[0];
+
+      const resolvedCar = {
+        carId: matched.carId,
+        manufacturer: matched.manufacturer,
+        model: matched.model,
+        variant: matched.variant || "",
+        batteryCapacityKwh: matched.batteryCapacityKwh,
+        isManual: false
+      };
+
+      state.carSession.selectedCar = resolvedCar;
+      state.isChangingCar = false;
+      saveUserCarRecord(user, resolvedCar);
+      recomputeChargingIfReady();
+      saveCarSession();
+      renderCarEstimator();
+      renderDashboard();
+    } catch {
+      // Ignore catalog lookup error during hydration; user can still select manually
+    }
   }
+
+
+  let isLoadingAppState = false;
+
+  async function loadAppState() {
+    if (isLoadingAppState) return;
+
+    isLoadingAppState = true;
+
+    try {
+      const data = await window.FirebaseSensorService.loadStationState();
+
+      if (!data) {
+        throw new Error("No station data received");
+      }
+
+      state.meta = data.meta || state.meta;
+
+      state.stations = Array.isArray(data.stations)
+        ? data.stations
+        : [];
+
+      if (
+        !state.stations.some(
+          (s) => s.id === state.selectedStationId
+        ) &&
+        state.stations.length > 0
+      ) {
+        state.selectedStationId = state.stations[0].id;
+      }
+
+      renderAll();
+
+    } catch (error) {
+      console.error("Station data loading failed:", error);
+    } finally {
+      isLoadingAppState = false;
+    }
+  }
+
 
   function getSelectedStation() {
     return state.stations.find((s) => s.id === state.selectedStationId) || state.stations[0];
@@ -256,6 +417,7 @@
     switchSection(state.activeSection);
     renderDataSourceBanner();
     renderDashboard();
+    renderCarEstimator();
     renderStationsSection();
     renderProfileSection();
   }
@@ -266,14 +428,13 @@
     const label = document.getElementById("sourceLabel");
     const syncText = document.getElementById("lastSyncText");
 
-    const isLive = Boolean(state.meta.firebaseConfigured || state.meta.iotConnected);
+    const isLive = Boolean(state.meta.iotConnected && !state.meta.isDemo);
 
     if (isLive) {
       banner.classList.add("live-iot");
       dot.className = "dot-indicator live";
-      label.innerHTML = state.meta.firebaseConfigured
-        ? "<strong>Live ESP32 Data:</strong> Connected to Firebase station feed."
-        : "<strong>Live ESP32 Data:</strong> Receiving ESP32 sensor updates.";
+      label.innerHTML =
+        "<strong>LIVE ESP32 DATA:</strong> Receiving real sensor updates.";
     } else {
       banner.classList.remove("live-iot");
       dot.className = "dot-indicator sample";
@@ -294,14 +455,22 @@
     document.getElementById("dashboardStationSubtitle").textContent =
       `${station.totalBays} Charging Bays • Last updated: ${state.meta.lastUpdated || "--"}`;
 
+    const sessionTimes = window.QueueModel.estimateSessionTimes({
+      availableBays: station.availableBays,
+      queueCount: station.queueCount,
+      arrivalRate: station.arrivalRate,
+      stationServiceRate: station.serviceRate,
+      chargingEstimate: state.carSession.chargingEstimate
+    });
+
     document.getElementById("kpiAvailable").textContent = `${station.availableBays} / ${station.totalBays}`;
     document.getElementById("kpiOccupied").textContent = `${station.occupiedBays} / ${station.totalBays}`;
     document.getElementById("kpiQueueCount").textContent = String(station.queueCount);
-    document.getElementById("kpiWaitTime").textContent = station.waitLabel;
+    document.getElementById("kpiWaitTime").textContent = sessionTimes.waitingLabel;
 
     document.getElementById("summaryQueueCount").textContent =
       station.queueCount === 1 ? "1 vehicle waiting" : `${station.queueCount} vehicles waiting`;
-    document.getElementById("summaryWaitLabel").textContent = station.waitLabel;
+    document.getElementById("summaryWaitLabel").textContent = sessionTimes.waitingLabel;
     document.getElementById("queueMethodBadge").textContent = isDemo ? "Sensor-Detected (Demo)" : "Sensor-Detected";
 
     // Render 2 Bay Cards (Bay 1 and Bay 2)
@@ -348,6 +517,706 @@
     });
 
     renderDashboardStationSummary(station, isDemo);
+    renderSessionTimeBreakdown(station, sessionTimes);
+  }
+
+  // ==================== CAR SELECTION & CHARGING ESTIMATOR ====================
+  function deduplicateCars(cars) {
+    const seenKeys = new Set();
+    const unique = [];
+
+    (cars || []).forEach((car) => {
+      const make = (car.manufacturer || "").trim();
+      const model = (car.model || "").trim();
+      const variant = (car.variant || "").trim();
+      const cap = car.batteryCapacityKwh != null ? Number(car.batteryCapacityKwh) : null;
+
+      const dedupeKey = `${make.toLowerCase()}|${model.toLowerCase()}|${variant.toLowerCase()}|${cap ?? ""}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+
+      unique.push({
+        carId: car.carId,
+        manufacturer: make,
+        model,
+        variant,
+        batteryCapacityKwh: cap,
+        energyConsumptionKwhPerKm: car.energyConsumptionKwhPerKm,
+        realWorldRangeKm: car.realWorldRangeKm
+      });
+    });
+
+    return unique;
+  }
+
+  function createCarAutocomplete({
+    rootEl,
+    inputEl,
+    dropdownEl,
+    clearBtn,
+    searchBtn = null,
+    allowManualFallback = false,
+    idPrefix = "car-ac",
+    onSelect,
+    onClear = null
+  }) {
+    if (!rootEl || !inputEl || !dropdownEl) return null;
+
+    let debounceTimer = null;
+    let requestSeq = 0;
+    let options = [];
+    let activeIndex = -1;
+    let isOpen = false;
+
+    function updateClearButton() {
+      if (!clearBtn) return;
+      clearBtn.classList.toggle("hidden", inputEl.value.trim().length === 0);
+    }
+
+    function closeDropdown() {
+      isOpen = false;
+      activeIndex = -1;
+      dropdownEl.classList.add("hidden");
+      inputEl.setAttribute("aria-expanded", "false");
+      inputEl.removeAttribute("aria-activedescendant");
+    }
+
+    function openDropdown() {
+      isOpen = true;
+      dropdownEl.classList.remove("hidden");
+      inputEl.setAttribute("aria-expanded", "true");
+    }
+
+    function updateActiveHighlight() {
+      const btns = dropdownEl.querySelectorAll(".car-option");
+      btns.forEach((btn, idx) => {
+        const isActive = idx === activeIndex;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-selected", String(isActive));
+        if (isActive) {
+          inputEl.setAttribute("aria-activedescendant", btn.id);
+          if (typeof btn.scrollIntoView === "function") {
+            btn.scrollIntoView({ block: "nearest" });
+          }
+        }
+      });
+      if (activeIndex < 0) {
+        inputEl.removeAttribute("aria-activedescendant");
+      }
+    }
+
+    function selectItem(car) {
+      const label = `${car.manufacturer} ${car.model}${car.variant ? ` (${car.variant})` : ""}`;
+      inputEl.value = label;
+      updateClearButton();
+      closeDropdown();
+      if (typeof onSelect === "function") {
+        onSelect(car);
+      }
+    }
+
+    function renderLoading() {
+      options = [];
+      activeIndex = -1;
+      dropdownEl.innerHTML = `<div class="car-dropdown-state">Searching car catalog...</div>`;
+      openDropdown();
+    }
+
+    function renderNoMatch(query) {
+      options = [];
+      activeIndex = -1;
+      dropdownEl.innerHTML = `
+        <div class="car-dropdown-state empty">
+          <span><strong>No matching cars found</strong> for "${escapeHtml(query)}".</span>
+          ${allowManualFallback
+          ? `<button type="button" class="btn btn-outline btn-sm" data-manual-fallback="true">Enter Car Details Manually</button>`
+          : `<span class="tiny-note muted">You can still sign in without selecting a car.</span>`
+        }
+        </div>
+      `;
+      const manualBtn = dropdownEl.querySelector('[data-manual-fallback="true"]');
+      if (manualBtn) {
+        manualBtn.addEventListener("click", () => {
+          closeDropdown();
+          openManualCarPanel(query);
+        });
+      }
+      openDropdown();
+    }
+
+    function renderError(message, query) {
+      options = [];
+      activeIndex = -1;
+      dropdownEl.innerHTML = `
+        <div class="car-dropdown-state error">
+          <span>${escapeHtml(message || "Unable to query car catalog.")}</span>
+          ${allowManualFallback
+          ? `<button type="button" class="btn btn-outline btn-sm" data-manual-fallback="true">Enter Car Details Manually</button>`
+          : ""
+        }
+        </div>
+      `;
+      const manualBtn = dropdownEl.querySelector('[data-manual-fallback="true"]');
+      if (manualBtn) {
+        manualBtn.addEventListener("click", () => {
+          closeDropdown();
+          openManualCarPanel(query);
+        });
+      }
+      openDropdown();
+    }
+
+    function renderOptions(uniqueCars) {
+      options = uniqueCars;
+      activeIndex = -1;
+      dropdownEl.innerHTML = "";
+
+      options.forEach((car, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "car-option";
+        btn.id = `${idPrefix}-opt-${idx}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", "false");
+
+        const variantText = car.variant ? car.variant : "Standard";
+        const capText = car.batteryCapacityKwh != null ? `${car.batteryCapacityKwh} kWh` : "Capacity N/A";
+
+        btn.innerHTML = `
+          <span class="car-option-main">
+            <span class="car-option-title">${escapeHtml(car.manufacturer)} ${escapeHtml(car.model)}</span>
+            <span class="car-option-sub">${escapeHtml(variantText)}</span>
+          </span>
+          <span class="car-option-cap">${escapeHtml(capText)}</span>
+        `;
+
+        btn.addEventListener("click", () => selectItem(car));
+        btn.addEventListener("mouseenter", () => {
+          activeIndex = idx;
+          updateActiveHighlight();
+        });
+
+        dropdownEl.appendChild(btn);
+      });
+
+      openDropdown();
+    }
+
+    async function runSearch() {
+      const query = inputEl.value.trim();
+      updateClearButton();
+
+      if (!query) {
+        requestSeq += 1;
+        closeDropdown();
+        return;
+      }
+
+      const currentSeq = ++requestSeq;
+      renderLoading();
+
+      try {
+        const data = await window.EVApi.searchCars(query);
+        if (currentSeq !== requestSeq) return;
+
+        const uniqueCars = deduplicateCars(data.cars || []);
+        if (uniqueCars.length === 0) {
+          renderNoMatch(query);
+          return;
+        }
+        renderOptions(uniqueCars);
+      } catch (err) {
+        if (currentSeq !== requestSeq) return;
+        renderError(err.message, query);
+      }
+    }
+
+    function scheduleSearch() {
+      clearTimeout(debounceTimer);
+      updateClearButton();
+      const query = inputEl.value.trim();
+      if (!query) {
+        requestSeq += 1;
+        closeDropdown();
+        return;
+      }
+      debounceTimer = setTimeout(runSearch, 250);
+    }
+
+    inputEl.addEventListener("input", scheduleSearch);
+
+    inputEl.addEventListener("focus", () => {
+      if (inputEl.value.trim() && options.length > 0 && !isOpen) {
+        openDropdown();
+      }
+    });
+
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        if (options.length > 0) {
+          e.preventDefault();
+          if (!isOpen) openDropdown();
+          activeIndex = (activeIndex + 1) % options.length;
+          updateActiveHighlight();
+        }
+      } else if (e.key === "ArrowUp") {
+        if (options.length > 0) {
+          e.preventDefault();
+          if (!isOpen) openDropdown();
+          activeIndex = activeIndex <= 0 ? options.length - 1 : activeIndex - 1;
+          updateActiveHighlight();
+        }
+      } else if (e.key === "Enter") {
+        if (isOpen && activeIndex >= 0 && options[activeIndex]) {
+          e.preventDefault();
+          selectItem(options[activeIndex]);
+        } else if (searchBtn) {
+          e.preventDefault();
+          clearTimeout(debounceTimer);
+          runSearch();
+        }
+      } else if (e.key === "Escape") {
+        if (isOpen) {
+          e.preventDefault();
+          closeDropdown();
+        }
+      }
+    });
+
+    if (searchBtn) {
+      searchBtn.addEventListener("click", () => {
+        clearTimeout(debounceTimer);
+        runSearch();
+      });
+    }
+
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        clearTimeout(debounceTimer);
+        requestSeq += 1;
+        inputEl.value = "";
+        options = [];
+        updateClearButton();
+        closeDropdown();
+        if (typeof onClear === "function") {
+          onClear();
+        }
+        inputEl.focus();
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!rootEl.contains(e.target)) {
+        closeDropdown();
+      }
+    });
+
+    updateClearButton();
+
+    return {
+      runSearch,
+      closeDropdown,
+      clearInput() {
+        inputEl.value = "";
+        options = [];
+        updateClearButton();
+        closeDropdown();
+      }
+    };
+  }
+
+  let estimatorAutocomplete = null;
+  let signupAutocomplete = null;
+
+  function bindCarEstimatorHandlers() {
+    const searchInput = document.getElementById("carSearchInput");
+    const searchBtn = document.getElementById("carSearchBtn");
+    const toggleManualBtn = document.getElementById("toggleManualCarBtn");
+    const cancelManualBtn = document.getElementById("cancelManualCarBtn");
+    const cancelChangeCarBtn = document.getElementById("cancelChangeCarBtn");
+    const manualForm = document.getElementById("manualCarForm");
+    const chargerTypeSelect = document.getElementById("chargerTypeSelect");
+    const chargerPowerInput = document.getElementById("chargerPowerInput");
+    const estimateForm = document.getElementById("chargingEstimateForm");
+
+    if (!searchInput || !searchBtn) return;
+
+    estimatorAutocomplete = createCarAutocomplete({
+      rootEl: document.getElementById("estimatorCarAutocomplete"),
+      inputEl: searchInput,
+      dropdownEl: document.getElementById("carSearchResults"),
+      clearBtn: document.getElementById("estimatorCarClearBtn"),
+      searchBtn,
+      allowManualFallback: true,
+      idPrefix: "est-car",
+      onSelect: (car) => {
+        selectDatasetCar(car);
+      },
+      onClear: () => {
+        clearElementError("chargingFormError");
+      }
+    });
+
+    toggleManualBtn.addEventListener("click", () => {
+      openManualCarPanel();
+    });
+
+    cancelManualBtn.addEventListener("click", () => {
+      manualForm.classList.add("hidden");
+      clearElementError("manualCarError");
+    });
+
+    if (cancelChangeCarBtn) {
+      cancelChangeCarBtn.addEventListener("click", () => {
+        state.isChangingCar = false;
+        manualForm.classList.add("hidden");
+        clearElementError("manualCarError");
+        if (estimatorAutocomplete) {
+          estimatorAutocomplete.clearInput();
+        }
+        renderCarEstimator();
+      });
+    }
+
+    manualForm.addEventListener("submit", handleManualCarSubmit);
+
+    chargerTypeSelect.addEventListener("change", () => {
+      const selectedType = chargerTypeSelect.value;
+      state.carSession.chargerType = selectedType;
+      const configuredKw = window.QueueModel.CHARGER_POWER_CONFIG[selectedType];
+      if (configuredKw && Number(configuredKw) > 0) {
+        chargerPowerInput.value = String(configuredKw);
+        state.carSession.chargerPowerKw = Number(configuredKw);
+      } else {
+        chargerPowerInput.value = "";
+        state.carSession.chargerPowerKw = null;
+      }
+      state.carSession.chargingEstimate = null;
+      saveCarSession();
+      renderCarEstimator();
+      renderDashboard();
+    });
+
+    estimateForm.addEventListener("submit", handleChargingEstimateSubmit);
+  }
+
+  function clearElementError(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = "";
+    el.classList.add("hidden");
+  }
+
+  function showElementError(id, message) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove("hidden");
+  }
+
+  function openManualCarPanel(prefillModel = "") {
+    const manualForm = document.getElementById("manualCarForm");
+    const modelInput = document.getElementById("manualModelInput");
+    const chargerSelect = document.getElementById("manualChargerTypeSelect");
+
+    manualForm.classList.remove("hidden");
+    clearElementError("manualCarError");
+    if (prefillModel && !modelInput.value.trim()) {
+      modelInput.value = prefillModel;
+    }
+    chargerSelect.value = state.carSession.chargerType || "AC";
+  }
+
+  function selectDatasetCar(car) {
+    state.carSession.selectedCar = {
+      carId: car.carId,
+      manufacturer: car.manufacturer,
+      model: car.model,
+      variant: car.variant || "",
+      batteryCapacityKwh: car.batteryCapacityKwh,
+      isManual: false
+    };
+
+    state.isChangingCar = false;
+    document.getElementById("manualCarForm").classList.add("hidden");
+    if (estimatorAutocomplete) {
+      estimatorAutocomplete.clearInput();
+    }
+    recomputeChargingIfReady();
+    saveCarSession();
+    syncSelectedCarToProfile(state.carSession.selectedCar, state.carSession.chargerType);
+    renderCarEstimator();
+    renderDashboard();
+    showToast(`Selected ${car.manufacturer} ${car.model}`);
+  }
+
+  function handleManualCarSubmit(e) {
+    e.preventDefault();
+    clearElementError("manualCarError");
+
+    const manufacturer = document.getElementById("manualMakeInput").value.trim();
+    const model = document.getElementById("manualModelInput").value.trim();
+    const variant = document.getElementById("manualVariantInput").value.trim();
+    const batteryRaw = document.getElementById("manualBatteryInput").value;
+    const batteryCapacityKwh = Number(batteryRaw);
+    const chargerType = document.getElementById("manualChargerTypeSelect").value;
+
+    if (!manufacturer) {
+      showElementError("manualCarError", "Please enter the car manufacturer.");
+      return;
+    }
+    if (!model) {
+      showElementError("manualCarError", "Please enter the car model.");
+      return;
+    }
+    if (!Number.isFinite(batteryCapacityKwh) || batteryCapacityKwh <= 0) {
+      showElementError("manualCarError", "Battery capacity must be a positive number (kWh).");
+      return;
+    }
+
+    state.carSession.selectedCar = {
+      carId: null,
+      manufacturer,
+      model,
+      variant,
+      batteryCapacityKwh,
+      isManual: true
+    };
+    state.carSession.chargerType = chargerType;
+
+    const configuredKw = window.QueueModel.CHARGER_POWER_CONFIG[chargerType];
+    if (configuredKw && Number(configuredKw) > 0) {
+      state.carSession.chargerPowerKw = Number(configuredKw);
+    }
+
+    state.isChangingCar = false;
+    document.getElementById("manualCarForm").classList.add("hidden");
+    if (estimatorAutocomplete) {
+      estimatorAutocomplete.clearInput();
+    }
+    recomputeChargingIfReady();
+    saveCarSession();
+    syncSelectedCarToProfile(state.carSession.selectedCar, chargerType);
+    renderCarEstimator();
+    renderDashboard();
+    showToast("Manual car details applied (estimate mode)");
+  }
+
+  function handleChargingEstimateSubmit(e) {
+    e.preventDefault();
+    clearElementError("chargingFormError");
+
+    const car = state.carSession.selectedCar;
+    if (!car) {
+      showElementError("chargingFormError", "Please search and select a car (or enter car details manually) first.");
+      return;
+    }
+    if (!Number.isFinite(Number(car.batteryCapacityKwh)) || Number(car.batteryCapacityKwh) <= 0) {
+      showElementError("chargingFormError", "Selected car does not have a valid positive battery capacity.");
+      return;
+    }
+
+    const chargerType = document.getElementById("chargerTypeSelect").value;
+    const chargerPowerRaw = document.getElementById("chargerPowerInput").value.trim();
+    const currentSocRaw = document.getElementById("currentSocInput").value.trim();
+    const targetSocRaw = document.getElementById("targetSocInput").value.trim();
+
+    if (!chargerPowerRaw) {
+      showElementError("chargingFormError", "Please enter the actual charger power in kW.");
+      return;
+    }
+    if (currentSocRaw === "" || targetSocRaw === "") {
+      showElementError("chargingFormError", "Please enter both current and target battery percentages.");
+      return;
+    }
+
+    const chargerPowerKw = Number(chargerPowerRaw);
+    const currentSoc = Number(currentSocRaw);
+    const targetSoc = Number(targetSocRaw);
+
+    try {
+      const estimate = window.QueueModel.estimateChargingDuration({
+        batteryCapacityKwh: car.batteryCapacityKwh,
+        currentSoc,
+        targetSoc,
+        chargerPowerKw,
+        vehicleMaxPowerKw: null
+      });
+
+      state.carSession.chargerType = chargerType;
+      state.carSession.chargerPowerKw = chargerPowerKw;
+      state.carSession.currentSoc = currentSoc;
+      state.carSession.targetSoc = targetSoc;
+      state.carSession.chargingEstimate = estimate;
+
+      saveCarSession();
+      syncSelectedCarToProfile(car, chargerType);
+      renderCarEstimator();
+      renderDashboard();
+      showToast("Charging & M/M/2 total time updated");
+    } catch (err) {
+      showElementError("chargingFormError", err.message);
+    }
+  }
+
+  function recomputeChargingIfReady() {
+    const car = state.carSession.selectedCar;
+    const { chargerPowerKw, currentSoc, targetSoc } = state.carSession;
+    if (
+      !car ||
+      !Number.isFinite(Number(car.batteryCapacityKwh)) ||
+      Number(car.batteryCapacityKwh) <= 0 ||
+      !Number.isFinite(Number(chargerPowerKw)) ||
+      Number(chargerPowerKw) <= 0 ||
+      currentSoc === "" ||
+      targetSoc === ""
+    ) {
+      state.carSession.chargingEstimate = null;
+      return;
+    }
+
+    try {
+      state.carSession.chargingEstimate = window.QueueModel.estimateChargingDuration({
+        batteryCapacityKwh: car.batteryCapacityKwh,
+        currentSoc: Number(currentSoc),
+        targetSoc: Number(targetSoc),
+        chargerPowerKw: Number(chargerPowerKw),
+        vehicleMaxPowerKw: null
+      });
+    } catch {
+      state.carSession.chargingEstimate = null;
+    }
+  }
+
+  function syncSelectedCarToProfile(car, chargerType) {
+    if (!car || !state.user) return;
+    const label = `${car.manufacturer} ${car.model}${car.variant ? ` (${car.variant})` : ""}`;
+    state.user.vehicle = label;
+    state.user.connector = chargerType === "DC" ? "CCS2 (DC Fast)" : "Type 2 (AC)";
+    localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(state.user));
+    saveUserCarRecord(state.user, car);
+    window.FirebaseSensorService.saveProfilePreferences(state.user);
+    renderProfileSection();
+  }
+
+  function renderCarEstimator() {
+    const badge = document.getElementById("selectedCarBadge");
+    const titleEl = document.getElementById("estimatorCardTitle");
+    const summaryBox = document.getElementById("selectedCarSummary");
+    const searchControls = document.getElementById("estimatorSearchControls");
+    const changeCarHeader = document.getElementById("changeCarHeader");
+    const chargerTypeSelect = document.getElementById("chargerTypeSelect");
+    const chargerPowerInput = document.getElementById("chargerPowerInput");
+    const chargerPowerNote = document.getElementById("chargerPowerNote");
+    const currentSocInput = document.getElementById("currentSocInput");
+    const targetSocInput = document.getElementById("targetSocInput");
+
+    if (!badge || !summaryBox) return;
+
+    const { selectedCar, chargerType, chargerPowerKw, currentSoc, targetSoc } = state.carSession;
+    const hasCar = Boolean(selectedCar);
+    const showSearchControls = !hasCar || state.isChangingCar;
+
+    if (searchControls) {
+      searchControls.classList.toggle("hidden", !showSearchControls);
+    }
+    if (changeCarHeader) {
+      changeCarHeader.classList.toggle("hidden", !(hasCar && state.isChangingCar));
+    }
+    if (titleEl) {
+      titleEl.textContent = hasCar && !state.isChangingCar
+        ? "Your EV & Charging Details"
+        : "Select EV & Charging Details";
+    }
+
+    chargerTypeSelect.value = chargerType || "AC";
+
+    const configuredKw = window.QueueModel.CHARGER_POWER_CONFIG[chargerTypeSelect.value];
+    if (chargerPowerKw != null && Number(chargerPowerKw) > 0) {
+      chargerPowerInput.value = String(chargerPowerKw);
+    } else if (configuredKw && Number(configuredKw) > 0) {
+      chargerPowerInput.value = String(configuredKw);
+    }
+
+    chargerPowerNote.textContent =
+      configuredKw && Number(configuredKw) > 0
+        ? `Configured ${chargerTypeSelect.value} charger power: ${configuredKw} kW. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`
+        : `Actual ${chargerTypeSelect.value} charger power is not configured in hardware settings yet; enter your station charger's kW rating. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`;
+
+    if (currentSoc !== "" && document.activeElement !== currentSocInput) {
+      currentSocInput.value = String(currentSoc);
+    }
+    if (targetSoc !== "" && document.activeElement !== targetSocInput) {
+      targetSocInput.value = String(targetSoc);
+    }
+
+    if (selectedCar) {
+      badge.textContent = selectedCar.isManual ? "Manual Car (Estimate)" : "Selected EV";
+      badge.className = selectedCar.isManual ? "badge badge-sample" : "badge badge-available";
+      summaryBox.classList.remove("hidden");
+      summaryBox.innerHTML = `
+        <div class="selected-car-head">
+          <strong>${escapeHtml(selectedCar.manufacturer)} ${escapeHtml(selectedCar.model)}</strong>
+          <span class="badge ${selectedCar.isManual ? "badge-sample" : "badge-available"}">
+            ${selectedCar.isManual ? "Manual Estimate" : "Catalog Match"}
+          </span>
+        </div>
+        <div>
+          ${selectedCar.variant ? `Variant: <strong>${escapeHtml(selectedCar.variant)}</strong> &bull; ` : ""}Battery: <strong>${selectedCar.batteryCapacityKwh} kWh</strong>
+        </div>
+        <div class="selected-car-actions">
+          <span class="tiny-note muted">Charging estimate applies to this vehicle.</span>
+          ${!state.isChangingCar
+          ? `<button type="button" class="btn btn-outline btn-sm" id="changeCarBtn">Estimate for another EV</button>`
+          : ""
+        }
+        </div>
+      `;
+
+      const changeBtn = document.getElementById("changeCarBtn");
+      if (changeBtn) {
+        changeBtn.addEventListener("click", () => {
+          state.isChangingCar = true;
+          document.getElementById("manualCarForm").classList.add("hidden");
+          clearElementError("manualCarError");
+          if (estimatorAutocomplete) {
+            estimatorAutocomplete.clearInput();
+          }
+          renderCarEstimator();
+          const inputEl = document.getElementById("carSearchInput");
+          if (inputEl) inputEl.focus();
+        });
+      }
+    } else {
+      badge.textContent = "No Car Selected";
+      badge.className = "badge badge-info";
+      summaryBox.classList.add("hidden");
+      summaryBox.innerHTML = "";
+    }
+  }
+
+  function renderSessionTimeBreakdown(station, sessionTimes) {
+    const waitEl = document.getElementById("sessionWaitTime");
+    const chargeEl = document.getElementById("sessionChargingTime");
+    const totalEl = document.getElementById("sessionTotalTime");
+    const noteEl = document.getElementById("sessionServiceRateNote");
+    if (!waitEl || !chargeEl || !totalEl || !noteEl) return;
+
+    const estimate = state.carSession.chargingEstimate;
+    waitEl.textContent = sessionTimes.waitingLabel;
+
+    if (estimate) {
+      chargeEl.textContent = `${estimate.durationLabel} (Approx. • ${estimate.chargingEnergyKwh} kWh @ ${estimate.effectivePowerKw} kW)`;
+      totalEl.textContent = `${sessionTimes.totalLabel}${estimate.isApproximate ? " (Approx.)" : ""}`;
+      noteEl.textContent =
+        `M/M/2 (2 bays) derived service rate: ${sessionTimes.serviceRate} vehicles/bay/hr ` +
+        `(based on ${estimate.durationLabel} est. charging duration; assumes similar average session duration across bays).`;
+    } else {
+      chargeEl.textContent = "--";
+      totalEl.textContent = "--";
+      noteEl.textContent =
+        `Showing M/M/2 wait time using station default service rate (${station.serviceRate} vehicles/bay/hr). Select a car and enter SOC & charger power for charging and total time.`;
+    }
   }
 
   function renderDashboardStationSummary(station, isDemo) {
@@ -1057,11 +1926,10 @@
       if (!onUseCurrentLocation) return;
       const gpsRow = document.createElement("div");
       gpsRow.className = "autocomplete-item";
-      gpsRow.innerHTML = `<strong>📍 Use My Current Location</strong><span>${
-        state.location.coords
-          ? `${state.location.coords.lat.toFixed(4)}, ${state.location.coords.lng.toFixed(4)}`
-          : "Detect via browser GPS"
-      }</span>`;
+      gpsRow.innerHTML = `<strong>📍 Use My Current Location</strong><span>${state.location.coords
+        ? `${state.location.coords.lat.toFixed(4)}, ${state.location.coords.lng.toFixed(4)}`
+        : "Detect via browser GPS"
+        }</span>`;
       gpsRow.addEventListener("mousedown", (e) => {
         e.preventDefault();
         list.classList.add("hidden");
@@ -1134,9 +2002,9 @@
     const a =
       Math.sin(dLat / 2) * Math.sin(dLat / 2) +
       Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLng / 2) *
-        Math.sin(dLng / 2);
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
@@ -1327,9 +2195,9 @@
         state.search.routeInfo && Array.isArray(state.search.routeInfo.coordinates)
           ? state.search.routeInfo.coordinates
           : [
-              [sPt.lat, sPt.lng],
-              [ePt.lat, ePt.lng]
-            ];
+            [sPt.lat, sPt.lng],
+            [ePt.lat, ePt.lng]
+          ];
 
       const midPt = routeCoords[Math.floor(routeCoords.length / 2)] || [
         (sPt.lat + ePt.lat) / 2,
@@ -1596,6 +2464,31 @@
     loginForm.addEventListener("submit", handleLoginSubmit);
     signupForm.addEventListener("submit", handleSignupSubmit);
 
+    signupAutocomplete = createCarAutocomplete({
+      rootEl: document.getElementById("signupCarAutocomplete"),
+      inputEl: document.getElementById("signupVehicle"),
+      dropdownEl: document.getElementById("signupCarDropdown"),
+      clearBtn: document.getElementById("signupCarClearBtn"),
+      allowManualFallback: false,
+      idPrefix: "signup-car",
+      onSelect: (car) => {
+        state.signupSelectedCar = {
+          carId: car.carId,
+          manufacturer: car.manufacturer,
+          model: car.model,
+          variant: car.variant || "",
+          batteryCapacityKwh: car.batteryCapacityKwh,
+          isManual: false
+        };
+        renderSignupSelectedCarChip();
+      },
+      onClear: () => {
+        state.signupSelectedCar = null;
+        renderSignupSelectedCarChip();
+      }
+    });
+    renderSignupSelectedCarChip();
+
     document.getElementById("exploreGuestBtn").addEventListener("click", () => {
       saveUser(null);
       setGuestMode(true);
@@ -1619,6 +2512,20 @@
       }
       saveUser(null);
       setGuestMode(false);
+      state.signupSelectedCar = null;
+      state.isChangingCar = false;
+      state.carSession.selectedCar = null;
+      state.carSession.chargingEstimate = null;
+      saveCarSession();
+      if (signupAutocomplete) {
+        signupAutocomplete.clearInput();
+      }
+      if (estimatorAutocomplete) {
+        estimatorAutocomplete.clearInput();
+      }
+      renderSignupSelectedCarChip();
+      renderCarEstimator();
+      renderDashboard();
       resetStationSearch();
       switchSection("auth");
       renderProfileSection();
@@ -1626,6 +2533,33 @@
     });
 
     document.getElementById("profileForm").addEventListener("submit", handleProfileSave);
+  }
+
+  function renderSignupSelectedCarChip() {
+    const chip = document.getElementById("signupSelectedCarChip");
+    if (!chip) return;
+
+    const car = state.signupSelectedCar;
+    if (!car) {
+      chip.classList.add("hidden");
+      chip.innerHTML = "";
+      return;
+    }
+
+    const variantPart = car.variant ? ` (${escapeHtml(car.variant)})` : "";
+    const capPart = car.batteryCapacityKwh != null ? ` &bull; ${car.batteryCapacityKwh} kWh` : "";
+    chip.classList.remove("hidden");
+    chip.innerHTML = `
+      <span>Selected: <strong>${escapeHtml(car.manufacturer)} ${escapeHtml(car.model)}${variantPart}</strong>${capPart}</span>
+      <button type="button" class="link-btn" id="signupChipRemoveBtn">Remove</button>
+    `;
+    document.getElementById("signupChipRemoveBtn").addEventListener("click", () => {
+      state.signupSelectedCar = null;
+      if (signupAutocomplete) {
+        signupAutocomplete.clearInput();
+      }
+      renderSignupSelectedCarChip();
+    });
   }
 
   function isValidEmail(email) {
@@ -1666,8 +2600,11 @@
     try {
       const res = await window.FirebaseSensorService.login(email, password);
       saveUser(res.user);
+      await hydrateSelectedCarFromUser(res.user);
       resetStationSearch();
       switchSection("stations");
+      renderCarEstimator();
+      renderDashboard();
       renderProfileSection();
       showToast(`Welcome back, ${res.user.name}!`);
     } catch (err) {
@@ -1732,6 +2669,14 @@
     try {
       const res = await window.FirebaseSensorService.signup({ name, email, vehicle, password });
       saveUser(res.user);
+      if (state.signupSelectedCar) {
+        state.carSession.selectedCar = state.signupSelectedCar;
+        recomputeChargingIfReady();
+        saveCarSession();
+        syncSelectedCarToProfile(state.carSession.selectedCar, state.carSession.chargerType);
+        renderCarEstimator();
+        renderDashboard();
+      }
       resetStationSearch();
       switchSection("stations");
       renderProfileSection();
@@ -1800,15 +2745,23 @@
 
       const dataBadge = document.getElementById("profileDataBadge");
       const sensorStatus = document.getElementById("profileSensorStatus");
-      if (state.meta.firebaseConfigured) {
-        dataBadge.textContent = "Firebase Live";
+
+      const isLive = Boolean(
+        state.meta.iotConnected && !state.meta.isDemo
+      );
+
+      if (isLive) {
+        dataBadge.textContent = "ESP32 Live";
         dataBadge.className = "badge badge-available";
-        sensorStatus.textContent = "Connected to Firebase sensor feed.";
-      } else {
-        dataBadge.textContent = "Demo Mode";
-        dataBadge.className = "badge badge-sample";
+
         sensorStatus.textContent =
-          "Currently displaying demo data. Firebase is not configured yet (planned flow: ESP32 sensors → Firebase / API → VoltQueue).";
+          "Connected to ESP32. Receiving live sensor readings.";
+      } else {
+        dataBadge.textContent = "Demo / Offline";
+        dataBadge.className = "badge badge-sample";
+
+        sensorStatus.textContent =
+          "Live ESP32 sensor connection is not currently active.";
       }
 
       document.getElementById("profileLocationStatus").textContent = state.location.message;

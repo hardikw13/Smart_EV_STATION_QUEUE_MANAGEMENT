@@ -41,3 +41,17 @@ CREATE TABLE IF NOT EXISTS users (
     preferred_connector VARCHAR(64) DEFAULT 'CCS2 (DC Fast)',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Stores EV car models from the car catalog dataset
+CREATE TABLE IF NOT EXISTS car_models (
+    car_id INTEGER PRIMARY KEY,
+    make VARCHAR(100) NOT NULL,
+    model VARCHAR(150) NOT NULL,
+    variant VARCHAR(150),
+    battery_capacity_kwh DOUBLE PRECISION,
+    energy_consumption_kwh_per_km DOUBLE PRECISION,
+    real_world_range_km DOUBLE PRECISION
+);
+
+CREATE INDEX IF NOT EXISTS idx_car_models_search
+ON car_models (make, model);

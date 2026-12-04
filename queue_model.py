@@ -12,6 +12,76 @@ import math
 
 SERVERS = 2  # Physical prototype currently has 2 charging bays
 
+# Configurable prototype charger power (kW) per charger type.
+# Leave None until actual AC / DC charger power values are confirmed for hardware.
+CHARGER_POWER_CONFIG = {
+    "AC": None,
+    "DC": None,
+}
+
+
+def format_duration(total_minutes: int) -> str:
+    """Format duration in hours and minutes for customer display."""
+    mins = max(0, int(round(total_minutes)))
+    hours, rem = divmod(mins, 60)
+    if hours == 0:
+        return f"{rem} min"
+    if rem == 0:
+        return f"{hours} hr"
+    return f"{hours} hr {rem} min"
+
+
+def derive_service_rate(charging_hours: float) -> float:
+    """
+    Convert average charging duration (hours) into M/M/2 service rate
+    (vehicles served per bay per hour).
+    Assumption: arriving vehicles share a similar average charging duration.
+    """
+    hours = float(charging_hours)
+    if hours <= 0:
+        raise ValueError("Charging duration must be positive to derive service rate.")
+    return 1.0 / hours
+
+
+def estimate_charging_duration(
+    battery_capacity_kwh: float,
+    current_soc: float,
+    target_soc: float,
+    charger_power_kw: float,
+    vehicle_max_power_kw: float = None,
+) -> dict:
+    """Calculate charging energy (kWh) and estimated charging duration."""
+    cap = float(battery_capacity_kwh)
+    soc_now = float(current_soc)
+    soc_target = float(target_soc)
+    charger_kw = float(charger_power_kw)
+
+    if cap <= 0:
+        raise ValueError("Battery capacity must be positive.")
+    if not (0 <= soc_now <= 100) or not (0 <= soc_target <= 100):
+        raise ValueError("SOC values must be between 0 and 100.")
+    if soc_target <= soc_now:
+        raise ValueError("Target SOC must be greater than current SOC.")
+    if charger_kw <= 0:
+        raise ValueError("Charging power must be positive.")
+
+    has_vehicle_limit = vehicle_max_power_kw is not None and float(vehicle_max_power_kw) > 0
+    effective_kw = min(charger_kw, float(vehicle_max_power_kw)) if has_vehicle_limit else charger_kw
+
+    energy_kwh = cap * (soc_target - soc_now) / 100.0
+    charging_hours = energy_kwh / effective_kw
+    charging_minutes = max(1, round(charging_hours * 60.0))
+
+    return {
+        "chargingEnergyKwh": round(energy_kwh, 2),
+        "effectivePowerKw": round(effective_kw, 2),
+        "chargingHours": charging_hours,
+        "chargingMinutes": charging_minutes,
+        "durationLabel": format_duration(charging_minutes),
+        "isApproximate": not has_vehicle_limit,
+        "derivedServiceRate": derive_service_rate(charging_hours),
+    }
+
 
 def estimate_wait_time(
     available_bays: int,

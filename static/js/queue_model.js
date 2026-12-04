@@ -1,14 +1,26 @@
 /**
  * queue_model.js
  * ---------------------------------------------------------
- * Queue waiting-time calculation module for VoltQueue (2 Charging Bays).
+ * M/M/2 Queueing Model & Charging Duration Calculator (2 Charging Bays).
  *
- * Kept separate from UI display code so it can be updated or replaced
- * using our actual queueing model calibrated with NodeMCU sensor data.
+ * Prototype Hardware Configuration Note:
+ *   - Actual AC / DC charger power values are NOT defined in the hardware
+ *     configuration yet, and car_catalog.csv does not include vehicle-specific
+ *     maximum charging power.
+ *   - Set CHARGER_POWER_CONFIG.AC / .DC (in kW) below to your actual station
+ *     charger power once confirmed. Leave as `null` to require user input
+ *     without silently assuming an arbitrary power value.
  */
 
 window.QueueModel = (function () {
   const SERVERS = 2; // Physical prototype currently has 2 charging bays
+
+  // Configurable station charger power (kW) per type.
+  // Update these values to match your actual hardware ratings.
+  const CHARGER_POWER_CONFIG = {
+    AC: null, // e.g., set to actual AC kW once confirmed
+    DC: null  // e.g., set to actual DC kW once confirmed
+  };
 
   function factorial(n) {
     let result = 1;
@@ -19,13 +31,103 @@ window.QueueModel = (function () {
   }
 
   /**
-   * Estimate waiting time in simple customer-friendly minutes.
+   * Format minutes into hours and minutes (e.g., "1 hr 25 min", "45 min").
+   * @param {number} totalMinutes
+   * @returns {string}
+   */
+  function formatDuration(totalMinutes) {
+    const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (hours === 0) return `${rem} min`;
+    if (rem === 0) return `${hours} hr`;
+    return `${hours} hr ${rem} min`;
+  }
+
+  /**
+   * Derive M/M/2 service rate (vehicles served per bay per hour) from
+   * average charging duration in hours.
+   *
+   * Assumption: Uses the selected vehicle's estimated charging duration as the
+   * representative average session duration across bays.
+   *
+   * @param {number} chargingHours
+   * @returns {number} vehicles served per bay per hour
+   */
+  function deriveServiceRate(chargingHours) {
+    const hours = Number(chargingHours);
+    if (!Number.isFinite(hours) || hours <= 0) {
+      throw new Error("Charging duration must be positive to derive service rate.");
+    }
+    return 1 / hours;
+  }
+
+  /**
+   * Calculate estimated charging energy and charging duration.
+   *
+   * @param {Object} params
+   * @param {number} params.batteryCapacityKwh
+   * @param {number} params.currentSoc
+   * @param {number} params.targetSoc
+   * @param {number} params.chargerPowerKw
+   * @param {number|null} [params.vehicleMaxPowerKw]
+   */
+  function estimateChargingDuration({
+    batteryCapacityKwh,
+    currentSoc,
+    targetSoc,
+    chargerPowerKw,
+    vehicleMaxPowerKw = null
+  }) {
+    const cap = Number(batteryCapacityKwh);
+    const socNow = Number(currentSoc);
+    const socTarget = Number(targetSoc);
+    const chargerKw = Number(chargerPowerKw);
+    const vehicleMaxKw = vehicleMaxPowerKw != null ? Number(vehicleMaxPowerKw) : null;
+
+    if (!Number.isFinite(cap) || cap <= 0) {
+      throw new Error("Battery capacity must be a positive number (kWh).");
+    }
+    if (!Number.isFinite(socNow) || socNow < 0 || socNow > 100) {
+      throw new Error("Current battery percentage (SOC) must be between 0 and 100.");
+    }
+    if (!Number.isFinite(socTarget) || socTarget < 0 || socTarget > 100) {
+      throw new Error("Target battery percentage (SOC) must be between 0 and 100.");
+    }
+    if (socTarget <= socNow) {
+      throw new Error("Target SOC must be greater than current SOC.");
+    }
+    if (!Number.isFinite(chargerKw) || chargerKw <= 0) {
+      throw new Error("Charger power must be a positive number (kW).");
+    }
+
+    const hasVehicleLimit = Number.isFinite(vehicleMaxKw) && vehicleMaxKw > 0;
+    const effectivePowerKw = hasVehicleLimit ? Math.min(chargerKw, vehicleMaxKw) : chargerKw;
+
+    const chargingEnergyKwh = (cap * (socTarget - socNow)) / 100;
+    const chargingHours = chargingEnergyKwh / effectivePowerKw;
+    const chargingMinutes = Math.max(1, Math.round(chargingHours * 60));
+
+    return {
+      chargingEnergyKwh: Number(chargingEnergyKwh.toFixed(2)),
+      effectivePowerKw: Number(effectivePowerKw.toFixed(2)),
+      chargingHours,
+      chargingMinutes,
+      durationLabel: formatDuration(chargingMinutes),
+      isApproximate: !hasVehicleLimit,
+      derivedServiceRate: deriveServiceRate(chargingHours)
+    };
+  }
+
+  /**
+   * Existing M/M/2 waiting-time estimate (before charging starts).
+   * Preserves the 2-server queueing model without adding charging duration.
    *
    * @param {Object} params
    * @param {number} params.availableBays - Currently available bays (0..2)
    * @param {number} params.queueCount    - Sensor-detected vehicles waiting
-   * @param {number} [params.arrivalRate] - Vehicles arriving per hour
-   * @param {number} [params.serviceRate] - Vehicles served per bay per hour
+   * @param {number} [params.arrivalRate] - Vehicles arriving per hour (default 3.0)
+   * @param {number} [params.serviceRate] - Vehicles served per bay per hour (default 2.0)
    * @returns {{ servers: number, waitMinutes: number, waitLabel: string }}
    */
   function estimateWaitTime({
@@ -77,8 +179,51 @@ window.QueueModel = (function () {
     };
   }
 
+  /**
+   * Combine M/M/2 queue wait time and charging duration into separate
+   * dashboard metrics + total time = wait + charging.
+   */
+  function estimateSessionTimes({
+    availableBays = 0,
+    queueCount = 0,
+    arrivalRate = 3.0,
+    stationServiceRate = 2.0,
+    chargingEstimate = null
+  }) {
+    const effectiveServiceRate =
+      chargingEstimate && chargingEstimate.derivedServiceRate
+        ? chargingEstimate.derivedServiceRate
+        : stationServiceRate;
+
+    const waitInfo = estimateWaitTime({
+      availableBays,
+      queueCount,
+      arrivalRate,
+      serviceRate: effectiveServiceRate
+    });
+
+    const chargingMinutes = chargingEstimate ? chargingEstimate.chargingMinutes : 0;
+    const totalMinutes = waitInfo.waitMinutes + chargingMinutes;
+
+    return {
+      waitingMinutes: waitInfo.waitMinutes,
+      waitingLabel: waitInfo.waitLabel,
+      chargingMinutes,
+      chargingLabel: chargingEstimate ? chargingEstimate.durationLabel : "--",
+      totalMinutes,
+      totalLabel: chargingEstimate ? formatDuration(totalMinutes) : waitInfo.waitLabel,
+      serviceRate: Number(Number(effectiveServiceRate).toFixed(3)),
+      usedDerivedServiceRate: Boolean(chargingEstimate && chargingEstimate.derivedServiceRate)
+    };
+  }
+
   return {
     SERVERS,
-    estimateWaitTime
+    CHARGER_POWER_CONFIG,
+    formatDuration,
+    deriveServiceRate,
+    estimateChargingDuration,
+    estimateWaitTime,
+    estimateSessionTimes
   };
 })();

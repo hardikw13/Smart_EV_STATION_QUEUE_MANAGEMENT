@@ -111,7 +111,18 @@
             </div>
             <div class="form-group">
               <label for="signupVehicle">EV Model (Optional)</label>
-              <input type="text" id="signupVehicle" placeholder="e.g., My EV" />
+              <div class="car-autocomplete" id="signupCarAutocomplete">
+                <div class="car-input-wrap">
+                  <input type="text" id="signupVehicle" placeholder="Type make, model, or variant (e.g., Tata, Nexon)"
+                    autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                    aria-controls="signupCarDropdown" />
+                  <button type="button" class="car-clear-btn hidden" id="signupCarClearBtn"
+                    aria-label="Clear selected car">&times;</button>
+                </div>
+                <div class="car-dropdown hidden" id="signupCarDropdown" role="listbox" aria-label="Car recommendations">
+                </div>
+              </div>
+              <div class="car-selected-chip hidden" id="signupSelectedCarChip"></div>
             </div>
             <div class="form-group">
               <label for="signupPassword">Password</label>
@@ -231,6 +242,215 @@
         <!-- Populated dynamically by app.js -->
       </div>
 
+      <!-- Car Selection & Charging Time Estimator -->
+      <div class="subsection-title">
+        <h2>Vehicle &amp; Charging Time Estimator</h2>
+        <span class="hint-text">Search your EV model or enter details manually to estimate charging &amp; total
+          time</span>
+      </div>
+      <article class="card estimator-card" id="carEstimatorCard">
+        <div class="card-header">
+          <h3 id="estimatorCardTitle">Vehicle &amp; Charging Details</h3>
+          <span class="badge badge-info" id="selectedCarBadge">No Car Selected</span>
+        </div>
+        <div class="card-body">
+          <div class="estimator-grid">
+            <!-- Left: Selected Car Summary + Collapsible Car Search & Manual Entry -->
+            <div class="estimator-pane">
+              <!-- Selected Car Display (shown at top when a car is selected) -->
+              <div class="selected-car-box hidden" id="selectedCarSummary">
+                <!-- Populated by app.js -->
+              </div>
+
+              <div id="estimatorSearchControls" class="estimator-search-controls">
+                <div class="change-car-header hidden" id="changeCarHeader">
+                  <span class="tiny-note muted">Choose a different EV for this charging estimate:</span>
+                  <button type="button" class="btn btn-outline btn-sm" id="cancelChangeCarBtn">Cancel</button>
+                </div>
+
+                <div class="form-group">
+                  <label for="carSearchInput">Search EV Model (Manufacturer, Model, or Variant)</label>
+                  <div class="car-autocomplete" id="estimatorCarAutocomplete">
+                    <div class="car-search-row">
+                      <div class="car-input-wrap">
+                        <input type="text" id="carSearchInput"
+                          placeholder="Type to search (e.g., Tata, Nexon, Creta, MG...)" autocomplete="off"
+                          role="combobox" aria-autocomplete="list" aria-expanded="false"
+                          aria-controls="carSearchResults" />
+                        <button type="button" class="car-clear-btn hidden" id="estimatorCarClearBtn"
+                          aria-label="Clear car search">&times;</button>
+                      </div>
+                      <button type="button" class="btn btn-primary btn-sm" id="carSearchBtn">Search</button>
+                    </div>
+                    <div class="car-dropdown hidden" id="carSearchResults" role="listbox"
+                      aria-label="Matching car models"></div>
+                  </div>
+                  <span class="tiny-note muted">Recommendations update live as you type from the local SQLite car
+                    catalog.</span>
+                </div>
+
+                <div class="car-search-status hidden" id="carSearchStatus"></div>
+
+                <div class="manual-toggle-row">
+                  <button type="button" class="link-btn" id="toggleManualCarBtn">Can't find your car? Enter details
+                    manually &rarr;</button>
+                </div>
+
+                <!-- Manual Car Entry Panel (Task 4) -->
+                <form id="manualCarForm" class="manual-car-panel hidden" novalidate>
+                  <div class="manual-panel-header">
+                    <strong>Manual Car Entry</strong>
+                    <span class="badge badge-sample">Estimate Only</span>
+                  </div>
+                  <p class="tiny-note muted">
+                    Used for this session only (not added to the car catalog). Charging time will be shown as an
+                    estimate.
+                  </p>
+                  <div class="manual-fields-grid">
+                    <div class="form-group">
+                      <label for="manualMakeInput">Manufacturer *</label>
+                      <input type="text" id="manualMakeInput" placeholder="e.g., Tata" required />
+                    </div>
+                    <div class="form-group">
+                      <label for="manualModelInput">Car Model *</label>
+                      <input type="text" id="manualModelInput" placeholder="e.g., Nexon EV" required />
+                    </div>
+                    <div class="form-group">
+                      <label for="manualVariantInput">Variant (Optional)</label>
+                      <input type="text" id="manualVariantInput" placeholder="e.g., Long Range" />
+                    </div>
+                    <div class="form-group">
+                      <label for="manualBatteryInput">Battery Capacity (kWh) *</label>
+                      <input type="number" id="manualBatteryInput" min="1" step="0.1" placeholder="e.g., 40.5"
+                        required />
+                    </div>
+                    <div class="form-group">
+                      <label for="manualChargerTypeSelect">Charger Type *</label>
+                      <select id="manualChargerTypeSelect">
+                        <option value="AC">AC Charger</option>
+                        <option value="DC">DC Charger</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-error-box hidden" id="manualCarError"></div>
+                  <div class="search-btn-row">
+                    <button type="submit" class="btn btn-primary btn-sm">Use This Vehicle</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="cancelManualCarBtn">Cancel</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <!-- Right: Charger Type, Power, SOC & Time Breakdown -->
+            <div class="estimator-pane">
+              <form id="chargingEstimateForm" novalidate>
+                <div class="manual-fields-grid">
+                  <div class="form-group">
+                    <label for="chargerTypeSelect">Charger Type</label>
+                    <select id="chargerTypeSelect">
+                      <option value="AC">AC Charger</option>
+                      <option value="DC">DC Charger</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="chargerPowerInput">Charger Power (kW) *</label>
+                    <input type="number" id="chargerPowerInput" min="0.5" step="0.1" placeholder="Enter actual kW"
+                      required />
+                  </div>
+                  <div class="form-group">
+                    <label for="currentSocInput">Current Battery (%) *</label>
+                    <input type="number" id="currentSocInput" min="0" max="99" step="1" placeholder="e.g., 20"
+                      required />
+                  </div>
+                  <div class="form-group">
+                    <label for="targetSocInput">Target Battery (%) *</label>
+                    <input type="number" id="targetSocInput" min="1" max="100" step="1" placeholder="e.g., 80"
+                      required />
+                  </div>
+                </div>
+                <p class="tiny-note muted" id="chargerPowerNote">
+                  Actual AC/DC charger power is not pre-configured; enter your station charger's kW rating. Vehicle max
+                  charging power is unavailable in the dataset, so estimates are approximate.
+                </p>
+                <div class="form-error-box hidden" id="chargingFormError"></div>
+                <button type="submit" class="btn btn-primary btn-sm" id="calculateEstimateBtn">
+                  Calculate Charging &amp; Total Time
+                </button>
+              </form>
+
+              <!-- Separate Time Breakdown (Task 7) -->
+              <div class="session-breakdown" id="sessionBreakdownBox">
+                <div class="breakdown-row">
+                  <span>1. Est. Wait Before Charging (M/M/2)</span>
+                  <strong id="sessionWaitTime">--</strong>
+                </div>
+                <div class="breakdown-row">
+                  <span>2. Est. Charging Duration (Selected Car)</span>
+                  <strong id="sessionChargingTime">--</strong>
+                </div>
+                <div class="breakdown-row total">
+                  <span>3. Est. Total Time (Wait + Charging)</span>
+                  <strong id="sessionTotalTime">--</strong>
+                </div>
+                <p class="tiny-note muted" id="sessionServiceRateNote">
+                  Select a car and enter SOC &amp; charger power to see charging duration and M/M/2 total time.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+
+      <!-- LIVE HARDWARE SENSOR READINGS -->
+      <div class="subsection-title">
+        <h2>Live Hardware Monitoring</h2>
+        <span class="badge badge-available" id="sensorLiveBadge">Waiting for Data</span>
+      </div>
+
+      <div class="kpi-grid">
+
+        <article class="kpi-card kpi-green">
+          <div>
+            <span class="kpi-label">Entry Count</span>
+            <strong class="kpi-value" id="sensorEntryCount">--</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-blue">
+          <div>
+            <span class="kpi-label">Exit Count</span>
+            <strong class="kpi-value" id="sensorExitCount">--</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-teal">
+          <div>
+            <span class="kpi-label">Bay 1 Distance</span>
+            <strong class="kpi-value" id="bay1Distance">-- cm</strong>
+          </div>
+        </article>
+
+        <article class="kpi-card kpi-amber">
+          <div>
+            <span class="kpi-label">Bay 2 Distance</span>
+            <strong class="kpi-value" id="bay2Distance">-- cm</strong>
+          </div>
+        </article>
+
+      </div>
+
+      <article class="card">
+        <div class="card-header">
+          <h3>Hardware Controller Status</h3>
+          <span class="badge badge-info" id="servoStatus">--</span>
+        </div>
+        <div class="card-body">
+          <p id="sensorLastUpdate">Waiting for sensor readings...</p>
+        </div>
+      </article>
+
+
       <!-- Dashboard Lower Strip: Sensor Queue Note + Station Summary -->
       <div class="dashboard-lower-grid">
         <article class="card">
@@ -310,11 +530,13 @@
             </div>
             <div class="journey-inputs-row">
               <div class="autocomplete-wrap">
-                <input type="text" id="journeyStartInput" placeholder="Journey Start (e.g., India Gate, Delhi)" autocomplete="off" required />
+                <input type="text" id="journeyStartInput" placeholder="Journey Start (e.g., India Gate, Delhi)"
+                  autocomplete="off" required />
                 <div class="autocomplete-list hidden" id="journeyStartSuggestions"></div>
               </div>
               <div class="autocomplete-wrap">
-                <input type="text" id="journeyEndInput" placeholder="Journey End (e.g., Cyber Hub, Gurugram)" autocomplete="off" required />
+                <input type="text" id="journeyEndInput" placeholder="Journey End (e.g., Cyber Hub, Gurugram)"
+                  autocomplete="off" required />
                 <div class="autocomplete-list hidden" id="journeyEndSuggestions"></div>
               </div>
             </div>
@@ -359,14 +581,16 @@
             <h3>Station Map</h3>
             <div class="header-actions">
               <span class="badge badge-available" id="mapStatusBadge">OpenStreetMap &bull; Live</span>
-              <button type="button" class="btn btn-outline btn-sm" id="toggleMapFullscreenBtn" title="Toggle full screen map">
+              <button type="button" class="btn btn-outline btn-sm" id="toggleMapFullscreenBtn"
+                title="Toggle full screen map">
                 Full Screen
               </button>
             </div>
           </div>
           <div class="card-body">
             <div class="map-fallback-alert hidden" id="mapConfigNotice">
-              <strong>Offline Map Fallback:</strong> Leaflet / OpenStreetMap tiles could not be loaded. Check your internet connection.
+              <strong>Offline Map Fallback:</strong> Leaflet / OpenStreetMap tiles could not be loaded. Check your
+              internet connection.
             </div>
 
             <div class="map-container" id="fallbackMap">

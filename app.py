@@ -16,6 +16,7 @@ Features:
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request
 
+from database.db import get_sqlite_connection
 from queue_model import estimate_wait_time
 from sample_data import get_initial_stations, get_initial_users
 
@@ -80,6 +81,87 @@ def api_state():
 @app.route("/api/stations", methods=["GET"])
 def api_stations():
     return jsonify({"stations": [enrich_station(s) for s in STATIONS]})
+
+
+# ==================== CAR CATALOG SEARCH API ====================
+@app.route("/api/cars", methods=["GET"])
+def api_cars():
+    """Search car manufacturer, model, and variant from local SQLite car_models."""
+    search = (request.args.get("search") or "").strip()
+    if not search:
+        return jsonify({"query": "", "cars": []})
+
+    conn = get_sqlite_connection(create_if_missing=False)
+    if conn is None:
+        return jsonify({
+            "error": "Local car catalog database is not initialized. Run python database/import_car_catalog.py first.",
+            "dbConnected": False,
+            "cars": [],
+        }), 503
+
+    pattern = f"%{search}%"
+    try:
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'car_models';"
+        ).fetchone()
+        if not table_exists:
+            return jsonify({
+                "error": "car_models table not found in local SQLite database. Run python database/import_car_catalog.py.",
+                "dbConnected": False,
+                "cars": [],
+            }), 503
+
+        rows = conn.execute(
+            """
+            SELECT
+                car_id,
+                make,
+                model,
+                variant,
+                battery_capacity_kwh,
+                energy_consumption_kwh_per_km,
+                real_world_range_km
+            FROM car_models
+            WHERE LOWER(make) LIKE LOWER(?)
+               OR LOWER(model) LIKE LOWER(?)
+               OR LOWER(COALESCE(variant, '')) LIKE LOWER(?)
+               OR LOWER(TRIM(make || ' ' || model || ' ' || COALESCE(variant, ''))) LIKE LOWER(?)
+            ORDER BY make COLLATE NOCASE ASC, model COLLATE NOCASE ASC, COALESCE(variant, '') COLLATE NOCASE ASC
+            LIMIT 20;
+            """,
+            (pattern, pattern, pattern, pattern),
+        ).fetchall()
+
+        cars = [
+            {
+                "carId": row["car_id"],
+                "manufacturer": row["make"],
+                "model": row["model"],
+                "variant": row["variant"] or "",
+                "batteryCapacityKwh": float(row["battery_capacity_kwh"])
+                if row["battery_capacity_kwh"] is not None
+                else None,
+                "energyConsumptionKwhPerKm": float(row["energy_consumption_kwh_per_km"])
+                if row["energy_consumption_kwh_per_km"] is not None
+                else None,
+                "realWorldRangeKm": float(row["real_world_range_km"])
+                if row["real_world_range_km"] is not None
+                else None,
+            }
+            for row in rows
+        ]
+        return jsonify({"query": search, "cars": cars})
+    except Exception as exc:
+        return jsonify({
+            "error": f"Failed to search local car catalog: {exc}",
+            "dbConnected": True,
+            "cars": [],
+        }), 500
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 # ==================== IOT SENSOR ENDPOINT (ESP32) ====================

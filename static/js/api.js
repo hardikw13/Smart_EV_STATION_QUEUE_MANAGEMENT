@@ -25,6 +25,14 @@ window.EVApi = (function () {
     return await request("/api/state");
   }
 
+  async function searchCars(query) {
+    const clean = (query || "").trim();
+    if (!clean) {
+      return { query: "", cars: [] };
+    }
+    return await request(`/api/cars?search=${encodeURIComponent(clean)}`);
+  }
+
   async function login(email, password) {
     return await request("/api/auth/login", {
       method: "POST",
@@ -48,6 +56,7 @@ window.EVApi = (function () {
 
   return {
     getState,
+    searchCars,
     login,
     signup,
     updateProfile

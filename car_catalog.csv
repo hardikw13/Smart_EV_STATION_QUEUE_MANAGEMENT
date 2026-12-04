@@ -1,0 +1,62 @@
+car_id,make,model,variant,battery_capacity_kWh,typical_energy_consumption_kWh_per_km,typical_real_world_range_km
+1,Audi,Q8 e-tron,55 quattro,95.0,0.27895000000000003,309.4
+2,Audi,e-tron,55 quattro,86.5,0.4766,166.0
+3,Audi,e-tron GT,RS,84.0,0.3394,218.6
+4,BMW,i4,eDrive40,80.7,0.3113,240.6
+5,BMW,i5,eDrive40,81.2,0.29675,254.55
+6,BMW,i7,xDrive60,101.7,0.2819,334.9
+7,BMW,iX,xDrive50,105.2,0.29495000000000005,333.25
+8,BMW,iX1,xDrive30,64.7,0.1582,392.9
+9,BYD,Atto 3,Extended Range,60.5,0.152,379.1
+10,BYD,Atto 3,Standard Range,49.9,0.2561,182.1
+11,BYD,Seal,Dynamic,61.4,0.2278,246.7
+12,BYD,Seal,Performance,82.5,0.2385,314.5
+13,BYD,e6,GL,71.7,0.2301,289.2
+14,BYD,eMAX 7,Premium,71.8,0.342,197.0
+15,Citroen,eC3,Feel,29.2,0.2132,126.25
+16,Citroen,eC3,Shine,29.2,0.1516,183.6
+17,Hyundai,Creta EV,Long Range,51.4,0.2304,201.8
+18,Hyundai,Creta EV,Medium Range,42.0,0.22995,161.85
+19,Hyundai,Ioniq 5,Long Range AWD,72.6,0.1961,335.5
+20,Hyundai,Ioniq 5,Long Range RWD,72.6,0.1992,332.65
+21,Jaguar,I-PACE,EV400,84.7,0.32985,244.39999999999998
+22,Kia,EV6,Long Range AWD,77.4,0.2036,347.9
+23,Kia,EV6,Long Range RWD,77.4,0.15,478.6
+24,Kia,EV9,Long Range AWD,99.8,0.4337,216.7
+25,MG,Cloud EV,Long Range,50.6,0.2244,212.6
+26,MG,Comet EV,Standard,17.3,0.12515,126.25
+27,MG,Windsor EV,Long Range,38.0,0.1927,178.05
+28,MG,ZS EV,Excite,44.5,0.1599,252.95
+29,MG,ZS EV,Exclusive,50.3,0.22755,208.05
+30,Mahindra,BE 6,Long Range,59.2,0.2127,248.9
+31,Mahindra,XEV 9e,Long Range,59.2,0.23959999999999998,219.8
+32,Mahindra,XUV.e8,Long Range,60.0,0.1905,284.8
+33,Mahindra,XUV400,EC Pro,34.5,0.17885,181.05
+34,Mahindra,XUV400,EL Pro,39.4,0.1864,190.0
+35,Maruti Suzuki,e Vitara,Long Range,61.0,0.2142,259.4
+36,Maruti Suzuki,e Vitara,Medium Range,49.0,0.22649999999999998,198.45
+37,Mercedes,EQA,250+,66.5,0.1605,385.8
+38,Mercedes,EQB,350 4MATIC,66.5,0.2787,212.6
+39,Mercedes,EQS,580 4MATIC,107.8,0.2993,325.7
+40,Mercedes,EQS SUV,580 4MATIC,107.8,0.4002,244.4
+41,Mini,Countryman E,ALL4,64.6,0.2681,226.6
+42,Porsche,Taycan,4S,79.2,0.1604,486.1
+43,Porsche,Taycan,Turbo S,83.7,0.2404,317.45000000000005
+44,Rolls-Royce,Spectre,Standard,102.0,0.24945,364.1
+45,Smart,#1 Pro+,Standard,62.0,0.2936,190.4
+46,Tata,Curvv EV,Long Range,55.0,0.1921,261.0
+47,Tata,Curvv EV,Medium Range,45.0,0.1871,222.2
+48,Tata,Harrier EV,Long Range,60.0,0.19505,277.9
+49,Tata,Nexon EV,Long Range,40.5,0.13945000000000002,264.25
+50,Tata,Nexon EV,Medium Range,30.2,0.2445,115.6
+51,Tata,Nexon EV,Prime LR,40.5,0.28415,131.64999999999998
+52,Tata,Punch EV,Long Range,35.0,0.167,187.0
+53,Tata,Punch EV,Smart,25.0,0.1856,124.05000000000001
+54,Tata,Sierra EV,Long Range,60.0,0.1889,290.15
+55,Tata,Tiago EV,Long Range,24.0,0.23255,98.15
+56,Tata,Tiago EV,Medium Range,19.2,0.13565,128.64999999999998
+57,Tata,Tigor EV,Ziptron,26.0,0.2065,117.4
+58,Toyota,Urban Cruiser EV,Long Range,61.0,0.2715,207.8
+59,Volvo,C40 Recharge,Single Motor,69.0,0.4049,151.9
+60,Volvo,XC40 Recharge,Single Motor,69.0,0.3205,200.3
+61,Volvo,XC40 Recharge,Twin Motor,75.0,0.2926,235.0

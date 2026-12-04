@@ -1,16 +1,57 @@
 """
 database/db.py
 ---------------------------------------------------------
-Optional PostgreSQL connection helper.
-
-How it works:
-  - Checks for DATABASE_URL in environment variables.
-  - Only connects if psycopg2 is installed and PostgreSQL is reachable.
-  - Otherwise, cleanly reports db_connected=False so the Flask app
-    runs immediately using clearly marked sample data.
+Database connection helpers for VoltQueue:
+  1. Local SQLite helper (sqlite3) for the car catalog (database/car_catalog.db).
+  2. Optional PostgreSQL helper (preserved for legacy/optional use).
 """
 
 import os
+import sqlite3
+from pathlib import Path
+
+SQLITE_DB_PATH = Path(__file__).resolve().parent / "car_catalog.db"
+
+
+def get_sqlite_connection(create_if_missing: bool = False):
+    """Return a sqlite3 connection to database/car_catalog.db, or None if missing."""
+    if not create_if_missing and not SQLITE_DB_PATH.exists():
+        return None
+
+    SQLITE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(SQLITE_DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_car_catalog_db(conn: sqlite3.Connection):
+    """Create the car_models table and search indexes in SQLite if not present."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS car_models (
+            car_id INTEGER PRIMARY KEY,
+            make TEXT NOT NULL,
+            model TEXT NOT NULL,
+            variant TEXT,
+            battery_capacity_kwh REAL,
+            energy_consumption_kwh_per_km REAL,
+            real_world_range_km REAL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_car_models_search
+        ON car_models (make, model);
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_car_models_variant
+        ON car_models (variant);
+        """
+    )
+    conn.commit()
 
 
 def get_db_connection():
