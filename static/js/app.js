@@ -664,10 +664,10 @@
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
     if (personalQueue.status === "waiting") {
-      if (kpiQueueLabel) kpiQueueLabel.textContent = "Vehicles Ahead of You";
-      document.getElementById("kpiQueueCount").textContent = String(personalQueue.vehiclesAhead);
+      if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
+      document.getElementById("kpiQueueCount").textContent = String(personalQueue.queuePosition);
     } else if (personalQueue.status === "charging") {
-      if (kpiQueueLabel) kpiQueueLabel.textContent = "Vehicles Ahead of You";
+      if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
       document.getElementById("kpiQueueCount").textContent = "0";
     } else {
       if (kpiQueueLabel) kpiQueueLabel.textContent = "Station Waiting Queue";
@@ -936,7 +936,7 @@
 
     if (totalEl) {
       if (pq.status === "waiting") {
-        totalEl.textContent = String(pq.vehiclesAhead);
+        totalEl.textContent = String(pq.queuePosition);
       } else if (pq.status === "charging") {
         totalEl.textContent = "0";
       } else {
