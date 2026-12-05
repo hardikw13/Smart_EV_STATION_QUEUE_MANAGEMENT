@@ -976,9 +976,11 @@
       waitEl.textContent = waitDisplay;
       statusTextEl.textContent = "Waiting";
 
-      if (pq.queuePosition === 1 && station.availableBays > 0) {
+      if (pq.vehiclesAhead < station.availableBays && station.availableBays > 0) {
         msgEl.textContent =
-          "You are #1 in line and a charging bay is available. Click Start Charging to claim a bay.";
+          pq.queuePosition === 1
+            ? "You are #1 in line and a charging bay is available. Click Start Charging to claim a bay."
+            : `You are #${pq.queuePosition} in line and ${station.availableBays} bays are available. Click Start Charging to claim a bay.`;
         if (startBtn) startBtn.classList.remove("hidden");
       } else if (pq.queuePosition === 1) {
         msgEl.textContent =

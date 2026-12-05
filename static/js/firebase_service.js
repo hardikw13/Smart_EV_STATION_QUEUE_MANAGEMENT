@@ -510,7 +510,6 @@ window.FirebaseSensorService = (function () {
   function computeHardwareQueueCount(raw, bay1Status, bay2Status) {
     const occupiedBays =
       (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
-    if (occupiedBays < 2) return 0;
 
     if (raw && (raw.entry != null || raw.exit != null)) {
       const entryCount = Math.max(0, Number(raw.entry) || 0);
@@ -519,7 +518,18 @@ window.FirebaseSensorService = (function () {
         return Math.max(0, entryCount - exitCount - occupiedBays);
       }
     }
-    return Math.max(0, Number(raw && raw.queue) || 0);
+    return occupiedBays >= 2 ? Math.max(0, Number(raw && raw.queue) || 0) : 0;
+  }
+
+  function computeHardwareAheadForEntry(entry, station) {
+    const currentHardwareQueue = station ? Math.max(0, Number(station.queueCount) || 0) : 0;
+    if (!entry || entry.hardwareQueueAtJoin == null) {
+      return currentHardwareQueue;
+    }
+    const currentExit = station ? Math.max(0, Number(station.exitCount) || 0) : 0;
+    const exitAtJoin = Math.max(0, Number(entry.exitCountAtJoin) || 0);
+    const exitsSinceJoin = Math.max(0, currentExit - exitAtJoin);
+    return Math.max(0, Number(entry.hardwareQueueAtJoin) - exitsSinceJoin);
   }
 
   function normalizeBayId(rawId, index = 0) {
@@ -709,7 +719,8 @@ window.FirebaseSensorService = (function () {
     const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
-      const vehiclesAhead = hardwareQueue + waitingIdx;
+      const hardwareAhead = computeHardwareAheadForEntry(myEntry, station);
+      const vehiclesAhead = hardwareAhead + waitingIdx;
       const queuePosition = vehiclesAhead + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,
@@ -846,10 +857,29 @@ window.FirebaseSensorService = (function () {
 
     // Step 3: Atomic monotonic sequence assignment across all simultaneous users
     try {
-      const seqTx = await seqRef.transaction((currentSeq) => (Number(currentSeq) || 0) + 1);
+      const [seqTx, sensorSnap] = await Promise.all([
+        seqRef.transaction((currentSeq) => (Number(currentSeq) || 0) + 1),
+        db.ref(`voltqueue/${stationId}/current`).once("value")
+      ]);
       if (!seqTx.committed) {
         throw new Error("Could not assign queue sequence. Please try again.");
       }
+
+      const rawSensor = sensorSnap.val() || {};
+      const bay1Stat =
+        rawSensor.bay1 && String(rawSensor.bay1.status || "").toUpperCase() === "EMPTY"
+          ? "Available"
+          : rawSensor.bay1
+            ? "Occupied"
+            : "Available";
+      const bay2Stat =
+        rawSensor.bay2 && String(rawSensor.bay2.status || "").toUpperCase() === "EMPTY"
+          ? "Available"
+          : rawSensor.bay2
+            ? "Occupied"
+            : "Available";
+      const hardwareQueueAtJoin = computeHardwareQueueCount(rawSensor, bay1Stat, bay2Stat);
+      const exitCountAtJoin = Math.max(0, Number(rawSensor.exit) || 0);
 
       const sequence = seqTx.snapshot.val();
       const entry = {
@@ -859,6 +889,8 @@ window.FirebaseSensorService = (function () {
         vehicle: cleanVehicle,
         status: "waiting",
         sequence,
+        hardwareQueueAtJoin,
+        exitCountAtJoin,
         createdAt: firebase.database.ServerValue.TIMESTAMP,
         updatedAt: firebase.database.ServerValue.TIMESTAMP
       };
@@ -901,12 +933,21 @@ window.FirebaseSensorService = (function () {
     const entriesSnap = await entriesRef.once("value");
     const entriesMap = entriesSnap.val() || {};
     const waitingEntries = sortWaitingEntries(entriesMap);
-
-    if (waitingEntries.length === 0 || waitingEntries[0].uid !== uid || waitingEntries[0].entryId !== entryId) {
-      throw new Error("Only the first vehicle in the waiting queue (Position #1) can start charging.");
+    const waitingIdx = waitingEntries.findIndex((e) => e.uid === uid && e.entryId === entryId);
+    if (waitingIdx === -1) {
+      throw new Error("Your active waiting queue entry was not found.");
     }
 
-    const myEntry = waitingEntries[0];
+    const myEntry = waitingEntries[waitingIdx];
+    const hardwareAhead = computeHardwareAheadForEntry(myEntry, mergedStation);
+    const vehiclesAhead = hardwareAhead + waitingIdx;
+    const availBays = mergedStation ? Number(mergedStation.availableBays) || 0 : 0;
+
+    if (availBays <= 0 || vehiclesAhead >= availBays) {
+      throw new Error(
+        `Cannot start charging yet — there ${vehiclesAhead === 1 ? "is 1 vehicle" : `are ${vehiclesAhead} vehicles`} ahead of you for ${availBays} available bay(s).`
+      );
+    }
     const candidateBays = (mergedStation && mergedStation.bays ? mergedStation.bays : [])
       .map((bay, idx) => ({
         bayKey: normalizeBayId(bay.id, idx),
