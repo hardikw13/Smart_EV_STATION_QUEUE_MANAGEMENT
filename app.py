@@ -326,13 +326,14 @@ def api_auth_profile():
 
 
 # ==================== HYBRID ML + M/M/2 PREDICTION API ====================
-STALE_SENSOR_MAX_AGE_SECONDS = 120
+STALE_SENSOR_MAX_AGE_SECONDS = 86400  # 24h so event-driven ESP32 updates stay active
 
 
 def _extract_sensor_timestamp(data: dict):
     """
     Parse optional sensor timestamp (epoch seconds/ms or ISO string) and determine
     whether the reading is stale (> STALE_SENSOR_MAX_AGE_SECONDS old).
+    Ignores non-epoch values (e.g. ESP32 millis() before 2020).
     Returns: (sensor_dt_or_None, is_stale_bool, age_seconds_or_None)
     """
     raw_ts = (
@@ -353,9 +354,13 @@ def _extract_sensor_timestamp(data: dict):
             ts_num = float(raw_ts)
             if ts_num > 1e12:
                 ts_num /= 1000.0
+            if ts_num < 1577836800:  # Before 2020-01-01 (likely ESP32 millis(), not epoch)
+                return None, False, None
             sensor_dt = datetime.fromtimestamp(ts_num)
         else:
             sensor_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).replace(tzinfo=None)
+            if sensor_dt.year < 2020:
+                return None, False, None
     except (TypeError, ValueError, OSError):
         return None, False, None
 

@@ -127,20 +127,11 @@ window.FirebaseSensorService = (function () {
         return Number.isFinite(n) ? n : null;
       }
 
-      function parseSensorTimestampMs(payload) {
-        const rawTs = payload.updated_at ?? payload.timestamp ?? payload.ts ?? payload.lastUpdatedMs ?? null;
-        if (rawTs == null || rawTs === "") return null;
-        const num = Number(rawTs);
-        if (Number.isFinite(num) && num > 0) {
-          return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
-        }
-        const parsed = Date.parse(String(rawTs));
-        return Number.isFinite(parsed) ? parsed : null;
-      }
-
       const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
-      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 120000;
+      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 86400000;
 
+      const bay1Status = getBayStatus(raw.bay1);
+      const bay2Status = getBayStatus(raw.bay2);
       const rawStation = {
         id: "station_01",
         name: "VoltQueue Charging Station",
@@ -150,18 +141,18 @@ window.FirebaseSensorService = (function () {
           {
             id: "bay1",
             name: "Charging Bay 1",
-            status: getBayStatus(raw.bay1),
+            status: bay1Status,
             distanceCm: parseDistanceCm(raw.bay1)
           },
           {
             id: "bay2",
             name: "Charging Bay 2",
-            status: getBayStatus(raw.bay2),
+            status: bay2Status,
             distanceCm: parseDistanceCm(raw.bay2)
           }
         ],
 
-        queueCount: Math.max(0, Number(raw.queue) || 0),
+        queueCount: computeHardwareQueueCount(raw, bay1Status, bay2Status),
         entryCount: Number(raw.entry) || 0,
         exitCount: Number(raw.exit) || 0,
         servoStatus: raw.servo || "UNKNOWN",
@@ -426,20 +417,11 @@ window.FirebaseSensorService = (function () {
         return Number.isFinite(n) ? n : null;
       }
 
-      function parseSensorTimestampMs(payload) {
-        const rawTs = payload.updated_at ?? payload.timestamp ?? payload.ts ?? payload.lastUpdatedMs ?? null;
-        if (rawTs == null || rawTs === "") return null;
-        const num = Number(rawTs);
-        if (Number.isFinite(num) && num > 0) {
-          return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
-        }
-        const parsed = Date.parse(String(rawTs));
-        return Number.isFinite(parsed) ? parsed : null;
-      }
-
       const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
-      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 120000;
+      const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 86400000;
 
+      const bay1Status = getBayStatus(raw.bay1);
+      const bay2Status = getBayStatus(raw.bay2);
       const rawStation = {
         id: "station_01",
         name: "VoltQueue Charging Station",
@@ -449,18 +431,18 @@ window.FirebaseSensorService = (function () {
           {
             id: "bay1",
             name: "Charging Bay 1",
-            status: getBayStatus(raw.bay1),
+            status: bay1Status,
             distanceCm: parseDistanceCm(raw.bay1)
           },
           {
             id: "bay2",
             name: "Charging Bay 2",
-            status: getBayStatus(raw.bay2),
+            status: bay2Status,
             distanceCm: parseDistanceCm(raw.bay2)
           }
         ],
 
-        queueCount: Math.max(0, Number(raw.queue) || 0),
+        queueCount: computeHardwareQueueCount(raw, bay1Status, bay2Status),
         entryCount: Number(raw.entry) || 0,
         exitCount: Number(raw.exit) || 0,
         servoStatus: raw.servo || "UNKNOWN",
@@ -509,6 +491,35 @@ window.FirebaseSensorService = (function () {
 
   function getBaySessionsRef(stationId = "station_01") {
     return db ? db.ref(`voltqueue/${stationId}/bay_sessions`) : null;
+  }
+
+  const MIN_VALID_EPOCH_MS = Date.UTC(2020, 0, 1);
+
+  function parseSensorTimestampMs(payload) {
+    const rawTs = payload.updated_at ?? payload.timestamp ?? payload.ts ?? payload.lastUpdatedMs ?? null;
+    if (rawTs == null || rawTs === "") return null;
+    const num = Number(rawTs);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+      return ms >= MIN_VALID_EPOCH_MS ? ms : null;
+    }
+    const parsed = Date.parse(String(rawTs));
+    return Number.isFinite(parsed) && parsed >= MIN_VALID_EPOCH_MS ? parsed : null;
+  }
+
+  function computeHardwareQueueCount(raw, bay1Status, bay2Status) {
+    const occupiedBays =
+      (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
+    if (occupiedBays < 2) return 0;
+
+    if (raw && (raw.entry != null || raw.exit != null)) {
+      const entryCount = Math.max(0, Number(raw.entry) || 0);
+      const exitCount = Math.max(0, Number(raw.exit) || 0);
+      if (entryCount > 0 || exitCount > 0) {
+        return Math.max(0, entryCount - exitCount - occupiedBays);
+      }
+    }
+    return Math.max(0, Number(raw && raw.queue) || 0);
   }
 
   function normalizeBayId(rawId, index = 0) {
@@ -651,6 +662,7 @@ window.FirebaseSensorService = (function () {
     const occBays = station ? Number(station.occupiedBays) || Math.max(0, totalBays - availBays) : 0;
     const waitingEntries = sortWaitingEntries(entriesMap);
     const totalWaitingCount = waitingEntries.length;
+    const hardwareQueue = station ? Math.max(0, Number(station.queueCount) || 0) : 0;
 
     if (!currentUid) {
       return {
@@ -697,8 +709,8 @@ window.FirebaseSensorService = (function () {
     const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
-      const vehiclesAhead = waitingIdx;
-      const queuePosition = waitingIdx + 1;
+      const vehiclesAhead = hardwareQueue + waitingIdx;
+      const queuePosition = vehiclesAhead + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,
         availableBays: availBays,

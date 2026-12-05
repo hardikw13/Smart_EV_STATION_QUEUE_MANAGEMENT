@@ -19,9 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from joblib import load as joblib_load
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.impute import SimpleImputer
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -97,12 +99,33 @@ def load_trained_artifact() -> Optional[Dict[str, Any]]:
                     bundle["preprocessor"] = prep_bundle["preprocessor"]
                 else:
                     bundle["preprocessor"] = prep_bundle
+            _patch_sklearn_compat(bundle)
             _MODEL_CACHE["artifact"] = bundle
             _MODEL_CACHE["mtime"] = model_mtime
             _MODEL_CACHE["prep_mtime"] = prep_mtime
         return _MODEL_CACHE["artifact"]
     except Exception:
         return None
+
+
+def _patch_sklearn_compat(bundle: Dict[str, Any]) -> None:
+    """
+    Backfill attributes (e.g. SimpleImputer._fill_dtype) when loading
+    scikit-learn 1.7.x pickles under scikit-learn 1.9.x+.
+    """
+    prep = bundle.get("preprocessor")
+    if prep is None and "pipeline" in bundle and hasattr(bundle["pipeline"], "named_steps"):
+        prep = bundle["pipeline"].named_steps.get("preprocessor")
+    if prep is None or not hasattr(prep, "transformers_"):
+        return
+    for _, transformer, _ in prep.transformers_:
+        steps = [t for _, t in transformer.steps] if hasattr(transformer, "steps") else [transformer]
+        for step in steps:
+            if isinstance(step, SimpleImputer) and not hasattr(step, "_fill_dtype"):
+                if hasattr(step, "statistics_"):
+                    step._fill_dtype = step.statistics_.dtype
+                elif hasattr(step, "_fit_dtype"):
+                    step._fill_dtype = step._fit_dtype
 
 
 def get_recommended_alpha(default_alpha: float = 0.25) -> float:
