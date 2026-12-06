@@ -481,20 +481,30 @@ window.FirebaseSensorService = (function () {
 
   // ==================== SHARED MULTI-USER QUEUE (FIREBASE RTDB) ====================
 
+  function normalizeStationId(stationId = "station_01") {
+    const raw = typeof stationId === "string" ? stationId.trim() : "";
+    if (!raw || raw === "stn-1") return "station_01";
+    return raw;
+  }
+
   function getQueueEntriesRef(stationId = "station_01") {
-    return db ? db.ref(`voltqueue/${stationId}/queue_entries`) : null;
+    const normalizedId = normalizeStationId(stationId);
+    return db ? db.ref(`voltqueue/${normalizedId}/queue_entries`) : null;
   }
 
   function getNextSeqRef(stationId = "station_01") {
-    return db ? db.ref(`voltqueue/${stationId}/queue_meta/next_seq`) : null;
+    const normalizedId = normalizeStationId(stationId);
+    return db ? db.ref(`voltqueue/${normalizedId}/queue_meta/next_seq`) : null;
   }
 
   function getUserActiveQueueRef(stationId = "station_01", uid) {
-    return db && uid ? db.ref(`voltqueue/${stationId}/user_active_queue/${uid}`) : null;
+    const normalizedId = normalizeStationId(stationId);
+    return db && uid ? db.ref(`voltqueue/${normalizedId}/user_active_queue/${uid}`) : null;
   }
 
   function getBaySessionsRef(stationId = "station_01") {
-    return db ? db.ref(`voltqueue/${stationId}/bay_sessions`) : null;
+    const normalizedId = normalizeStationId(stationId);
+    return db ? db.ref(`voltqueue/${normalizedId}/bay_sessions`) : null;
   }
 
   const MIN_VALID_EPOCH_MS = Date.UTC(2020, 0, 1);
@@ -1237,8 +1247,8 @@ window.FirebaseSensorService = (function () {
       return null;
     }
 
-    const entriesRef = getQueueEntriesRef(stationId);
     const normalizedId = normalizeStationId(stationId);
+    const entriesRef = getQueueEntriesRef(normalizedId);
     const handleSnapshot = (snapshot) => {
       const rawEntries = snapshot.val() || {};
       const entryCount = Object.keys(rawEntries).length;
