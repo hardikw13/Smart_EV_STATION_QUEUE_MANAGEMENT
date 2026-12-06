@@ -599,10 +599,12 @@
     }
 
     const isDemo = Boolean(state.meta.isDemo || station.isDemo);
-    document.getElementById("dashboardStationTitle").textContent = station.name;
-    document.getElementById("dashboardDemoBadge").classList.toggle("hidden", !isDemo);
-    document.getElementById("dashboardStationSubtitle").textContent =
-      `${station.totalBays} Charging Bays • Last updated: ${state.meta.lastUpdated || "--"}`;
+    const titleEl2 = document.getElementById("dashboardStationTitle");
+    const demoBadgeEl = document.getElementById("dashboardDemoBadge");
+    const subEl = document.getElementById("dashboardStationSubtitle");
+    if (titleEl2) titleEl2.textContent = station.name;
+    if (demoBadgeEl) demoBadgeEl.classList.toggle("hidden", !isDemo);
+    if (subEl) subEl.textContent = `${station.totalBays} Charging Bays • Last updated: ${state.meta.lastUpdated || "--"}`;
 
     const personalQueue = window.FirebaseSensorService.computePersonalQueueState(
       state.queueEntries,
@@ -658,20 +660,23 @@
         : sessionTimes.waitingLabel;
     }
 
-    document.getElementById("kpiAvailable").textContent = `${station.availableBays} / ${station.totalBays}`;
-    document.getElementById("kpiOccupied").textContent = `${station.occupiedBays} / ${station.totalBays}`;
+    const kpiAvailEl = document.getElementById("kpiAvailable");
+    const kpiOccEl = document.getElementById("kpiOccupied");
+    const kpiQCountEl = document.getElementById("kpiQueueCount");
+    if (kpiAvailEl) kpiAvailEl.textContent = `${station.availableBays} / ${station.totalBays}`;
+    if (kpiOccEl) kpiOccEl.textContent = `${station.occupiedBays} / ${station.totalBays}`;
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
     if (personalQueue.status === "waiting") {
       if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
-      document.getElementById("kpiQueueCount").textContent = String(personalQueue.queuePosition);
+      if (kpiQCountEl) kpiQCountEl.textContent = String(personalQueue.queuePosition);
     } else if (personalQueue.status === "charging") {
       if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
-      document.getElementById("kpiQueueCount").textContent = "0";
+      if (kpiQCountEl) kpiQCountEl.textContent = "0";
     } else {
       if (kpiQueueLabel) kpiQueueLabel.textContent = "Station Waiting Queue";
-      document.getElementById("kpiQueueCount").textContent = String(station.queueCount || 0);
+      if (kpiQCountEl) kpiQCountEl.textContent = String(station.queueCount || 0);
     }
     if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
 
@@ -1840,24 +1845,31 @@
         : "Select EV & Charging Details";
     }
 
-    chargerTypeSelect.value = chargerType || "AC";
-
-    const configuredKw = window.QueueModel.CHARGER_POWER_CONFIG[chargerTypeSelect.value];
-    if (chargerPowerKw != null && Number(chargerPowerKw) > 0) {
-      chargerPowerInput.value = String(chargerPowerKw);
-    } else if (configuredKw && Number(configuredKw) > 0) {
-      chargerPowerInput.value = String(configuredKw);
+    if (chargerTypeSelect) {
+      chargerTypeSelect.value = chargerType || "AC";
     }
 
-    chargerPowerNote.textContent =
-      configuredKw && Number(configuredKw) > 0
-        ? `Configured ${chargerTypeSelect.value} charger power: ${configuredKw} kW. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`
-        : `Actual ${chargerTypeSelect.value} charger power is not configured in hardware settings yet; enter your station charger's kW rating. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`;
+    const activeType = chargerTypeSelect ? chargerTypeSelect.value : (chargerType || "AC");
+    const configuredKw = window.QueueModel.CHARGER_POWER_CONFIG[activeType];
+    if (chargerPowerInput) {
+      if (chargerPowerKw != null && Number(chargerPowerKw) > 0) {
+        chargerPowerInput.value = String(chargerPowerKw);
+      } else if (configuredKw && Number(configuredKw) > 0) {
+        chargerPowerInput.value = String(configuredKw);
+      }
+    }
 
-    if (currentSoc !== "" && document.activeElement !== currentSocInput) {
+    if (chargerPowerNote) {
+      chargerPowerNote.textContent =
+        configuredKw && Number(configuredKw) > 0
+          ? `Configured ${activeType} charger power: ${configuredKw} kW. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`
+          : `Actual ${activeType} charger power is not configured in hardware settings yet; enter your station charger's kW rating. Vehicle max charging power is unavailable in car_catalog.csv, so estimates are approximate.`;
+    }
+
+    if (currentSocInput && currentSoc !== "" && document.activeElement !== currentSocInput) {
       currentSocInput.value = String(currentSoc);
     }
-    if (targetSoc !== "" && document.activeElement !== targetSocInput) {
+    if (targetSocInput && targetSoc !== "" && document.activeElement !== targetSocInput) {
       targetSocInput.value = String(targetSoc);
     }
 
@@ -3443,24 +3455,31 @@
     const guestCard = document.getElementById("guestProfileCard");
     const profileContainer = document.getElementById("profileContainer");
     const navProfileBtn = document.getElementById("navProfileBtn");
+    if (!guestCard || !profileContainer || !navProfileBtn) return;
 
     if (state.user) {
       guestCard.classList.add("hidden");
       profileContainer.classList.remove("hidden");
-      navProfileBtn.textContent = `Profile (${state.user.name.split(" ")[0]})`;
+      const displayName = state.user.name || "EV Driver";
+      navProfileBtn.textContent = `Profile (${displayName.split(" ")[0]})`;
 
-      const initials = state.user.name
+      const initials = displayName
         .split(" ")
         .map((p) => p[0])
         .join("")
         .slice(0, 2)
         .toUpperCase();
 
-      document.getElementById("profileAvatar").textContent = initials || "EV";
-      document.getElementById("profileNameDisplay").textContent = state.user.name;
-      document.getElementById("profileEmailDisplay").textContent = state.user.email;
-      document.getElementById("profileVehicleInput").value = state.user.vehicle || "";
-      document.getElementById("profileConnectorSelect").value = state.user.connector || "CCS2 (DC Fast)";
+      const avatarEl = document.getElementById("profileAvatar");
+      const nameEl = document.getElementById("profileNameDisplay");
+      const emailEl = document.getElementById("profileEmailDisplay");
+      const vehicleEl = document.getElementById("profileVehicleInput");
+      const connEl = document.getElementById("profileConnectorSelect");
+      if (avatarEl) avatarEl.textContent = initials || "EV";
+      if (nameEl) nameEl.textContent = displayName;
+      if (emailEl) emailEl.textContent = state.user.email || "";
+      if (vehicleEl) vehicleEl.value = state.user.vehicle || "";
+      if (connEl) connEl.value = state.user.connector || "CCS2 (DC Fast)";
 
       const dataBadge = document.getElementById("profileDataBadge");
       const sensorStatus = document.getElementById("profileSensorStatus");
@@ -3469,21 +3488,24 @@
         state.meta.iotConnected && !state.meta.isDemo
       );
 
-      if (isLive) {
-        dataBadge.textContent = "ESP32 Live";
-        dataBadge.className = "badge badge-available";
+      if (dataBadge && sensorStatus) {
+        if (isLive) {
+          dataBadge.textContent = "ESP32 Live";
+          dataBadge.className = "badge badge-available";
 
-        sensorStatus.textContent =
-          "Connected to ESP32. Receiving live sensor readings.";
-      } else {
-        dataBadge.textContent = "Demo / Offline";
-        dataBadge.className = "badge badge-sample";
+          sensorStatus.textContent =
+            "Connected to ESP32. Receiving live sensor readings.";
+        } else {
+          dataBadge.textContent = "Demo / Offline";
+          dataBadge.className = "badge badge-sample";
 
-        sensorStatus.textContent =
-          "Live ESP32 sensor connection is not currently active.";
+          sensorStatus.textContent =
+            "Live ESP32 sensor connection is not currently active.";
+        }
       }
 
-      document.getElementById("profileLocationStatus").textContent = state.location.message;
+      const locEl = document.getElementById("profileLocationStatus");
+      if (locEl) locEl.textContent = state.location.message;
     } else if (state.isGuest) {
       guestCard.classList.remove("hidden");
       profileContainer.classList.add("hidden");
