@@ -511,6 +511,9 @@ window.FirebaseSensorService = (function () {
     const occupiedBays =
       (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
 
+    // If at least one bay is free, physical waiting queue is 0
+    if (occupiedBays < 2) return 0;
+
     if (raw && (raw.entry != null || raw.exit != null)) {
       const entryCount = Math.max(0, Number(raw.entry) || 0);
       const exitCount = Math.max(0, Number(raw.exit) || 0);
@@ -518,8 +521,7 @@ window.FirebaseSensorService = (function () {
         return Math.max(0, entryCount - exitCount - occupiedBays);
       }
     }
-    if (occupiedBays === 0) return 0;
-    return occupiedBays >= 2 ? Math.max(0, Number(raw && raw.queue) || 0) : 0;
+    return Math.max(0, Number(raw && raw.queue) || 0);
   }
 
   function computeHardwareAheadForEntry(entry, station) {
@@ -649,14 +651,26 @@ window.FirebaseSensorService = (function () {
     }
   }
 
+  const MAX_WAITING_AGE_MS = 3 * 60 * 60 * 1000; // 3 hours max lifetime for waiting entries
+
+  function isWaitingEntryExpired(entry, nowMs = Date.now()) {
+    if (!entry) return true;
+    if (entry.expiresAt != null && Number(entry.expiresAt) > 0 && nowMs > Number(entry.expiresAt)) {
+      return true;
+    }
+    const ts = Number(entry.updatedAt || entry.createdAt || 0);
+    if (ts > 0 && (nowMs - ts) > MAX_WAITING_AGE_MS) {
+      return true;
+    }
+    return false;
+  }
+
   function sortWaitingEntries(entriesMap) {
     const nowMs = Date.now();
     const rawList = Object.values(entriesMap || {}).filter((entry) => {
       if (!entry || typeof entry.uid !== "string" || !entry.uid.trim()) return false;
       if (entry.status !== "waiting") return false;
-      if (entry.expiresAt != null && Number(entry.expiresAt) > 0 && nowMs > Number(entry.expiresAt)) {
-        return false;
-      }
+      if (isWaitingEntryExpired(entry, nowMs)) return false;
       return true;
     });
     rawList.sort((a, b) => {
@@ -832,11 +846,13 @@ window.FirebaseSensorService = (function () {
     // Step 1: Reject if user already has an active waiting or charging entry
     const existingSnap = await entriesRef.once("value");
     const existingMap = existingSnap.val() || {};
+    const nowCheckMs = Date.now();
     const existingActive = Object.values(existingMap).find(
       (entry) =>
         entry &&
         entry.uid === uid &&
-        (entry.status === "waiting" || entry.status === "charging")
+        (entry.status === "charging" ||
+          (entry.status === "waiting" && !isWaitingEntryExpired(entry, nowCheckMs)))
     );
     if (existingActive) {
       await activeRef.set({
@@ -903,6 +919,7 @@ window.FirebaseSensorService = (function () {
         vehicle: cleanVehicle,
         status: "waiting",
         sequence,
+        expiresAt: Date.now() + MAX_WAITING_AGE_MS,
         createdAt: firebase.database.ServerValue.TIMESTAMP,
         updatedAt: firebase.database.ServerValue.TIMESTAMP
       };

@@ -38,6 +38,7 @@ from queue_model import (
 from sample_data import get_initial_stations, get_initial_users
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 # Warm up trained ML artifact once at startup (never retrain inside request handlers)
 load_trained_artifact()
