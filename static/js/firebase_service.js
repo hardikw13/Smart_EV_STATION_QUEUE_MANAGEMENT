@@ -524,9 +524,12 @@ window.FirebaseSensorService = (function () {
   function computeHardwareQueueCount(raw, bay1Status, bay2Status) {
     const occupiedBays =
       (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
+    const rawQueue = Math.max(0, Number(raw && raw.queue) || 0);
 
-    // If at least one bay is free, physical waiting queue is 0
-    if (occupiedBays < 2) return 0;
+    // Zero when no one is in either bay and no one is in queue
+    if (occupiedBays === 0 && rawQueue === 0) {
+      return 0;
+    }
 
     if (raw && (raw.entry != null || raw.exit != null)) {
       const entryCount = Math.max(0, Number(raw.entry) || 0);
@@ -535,7 +538,7 @@ window.FirebaseSensorService = (function () {
         return Math.max(0, entryCount - exitCount - occupiedBays);
       }
     }
-    return Math.max(0, Number(raw && raw.queue) || 0);
+    return occupiedBays >= 2 ? rawQueue : 0;
   }
 
   function computeHardwareAheadForEntry(entry, station) {
