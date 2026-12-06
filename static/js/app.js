@@ -295,6 +295,8 @@
   let isLoadingAppState = false;
   let hasRealtimeSensorData = false;
   let isJoiningQueue = false;
+  let isAutoPromoting = false;
+  let lastAutoPromoteKey = "";
 
   async function loadAppState(forceRefresh = false) {
     if (isLoadingAppState) return;
@@ -356,6 +358,8 @@
     }
     activeQueueStationId = null;
     hasRealtimeSensorData = false;
+    isAutoPromoting = false;
+    lastAutoPromoteKey = "";
     state.queueEntries = {};
     state.baySessions = {};
   }
@@ -699,6 +703,8 @@
     );
     state.personalQueue = personalQueue;
 
+    triggerAutoPromotionIfEligible(station, personalQueue, currentUid);
+
     const sessionTimes = window.QueueModel.estimateSessionTimes({
       availableBays: station.availableBays,
       queueCount: personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : 0,
@@ -754,15 +760,9 @@
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
-    const displayQueueCount =
-      personalQueue.status === "waiting"
-        ? Number(personalQueue.queuePosition || 0)
-        : personalQueue.status === "charging"
-          ? 0
-          : Number(station.queueCount || 0);
+    const displayQueueCount = Number(personalQueue.totalWaitingCount || 0);
     if (kpiQueueLabel) {
-      kpiQueueLabel.textContent =
-        personalQueue.status === "waiting" ? "Queue Waiting" : "Total Waiting Queue";
+      kpiQueueLabel.textContent = "Total Waiting Queue";
     }
     if (kpiQCountEl) kpiQCountEl.textContent = String(displayQueueCount);
     const kpiAfter = kpiQCountEl ? kpiQCountEl.textContent : null;
@@ -773,6 +773,8 @@
       rawEntryCount: Object.keys(state.queueEntries || {}).length,
       waitingCountCalculated: displayQueueCount,
       personalQueueStatus: personalQueue.status,
+      personalQueuePosition: personalQueue.queuePosition,
+      personalSequence: personalQueue.sequence || null,
       dashboardValueBeforeUpdate: kpiBefore,
       dashboardValueAfterUpdate: kpiAfter
     });
@@ -780,7 +782,7 @@
     const effectiveStationQueueCount =
       personalQueue && personalQueue.status === "waiting"
         ? Number(personalQueue.vehiclesAhead || 0)
-        : Number(station.queueCount || 0);
+        : Number(personalQueue.totalWaitingCount || 0);
     const stationFallbackMm2 = window.QueueModel.estimatePersonalWaitTime({
       vehiclesAhead: effectiveStationQueueCount,
       availableBays: station.availableBays,
@@ -880,6 +882,84 @@
 
     renderDashboardStationSummary(station, isDemo);
     renderSessionTimeBreakdown(station, sessionTimes, personalQueue);
+  }
+
+  function triggerAutoPromotionIfEligible(station, personalQueue, currentUid) {
+    if (
+      !currentUid ||
+      !station ||
+      !personalQueue ||
+      personalQueue.status !== "waiting" ||
+      personalQueue.queuePosition !== 1 ||
+      personalQueue.vehiclesAhead !== 0 ||
+      Number(station.availableBays || 0) <= 0 ||
+      isAutoPromoting ||
+      !window.FirebaseSensorService ||
+      typeof window.FirebaseSensorService.promoteNextWaitingUser !== "function" ||
+      typeof window.FirebaseSensorService.hasActiveAuthSession !== "function" ||
+      !window.FirebaseSensorService.hasActiveAuthSession()
+    ) {
+      return;
+    }
+
+    const availBayKeys = (station.bays || [])
+      .filter((b) => b.effectiveAvailable)
+      .map((b) => b.bayKey || b.id)
+      .join(",");
+    const attemptKey = `${station.id}|${personalQueue.entryId}|${availBayKeys}`;
+    if (lastAutoPromoteKey === attemptKey) {
+      return;
+    }
+
+    lastAutoPromoteKey = attemptKey;
+    isAutoPromoting = true;
+
+    window.FirebaseSensorService.promoteNextWaitingUser(
+      station.id,
+      station,
+      state.baySessions
+    )
+      .then((res) => {
+        if (res && res.promoted && res.entry) {
+          state.queueEntries = {
+            ...(state.queueEntries || {}),
+            [res.entry.entryId]: res.entry
+          };
+          if (res.bayId) {
+            state.baySessions = {
+              ...(state.baySessions || {}),
+              [res.bayId]: {
+                bayId: res.bayId,
+                status: "charging",
+                entryId: res.entry.entryId,
+                uid: res.entry.uid,
+                vehicle: res.entry.vehicle || "EV"
+              }
+            };
+          }
+          renderDashboard();
+          renderStationsSection();
+          const bayLabel = res.bayId === "bay1" ? "Bay 1" : res.bayId === "bay2" ? "Bay 2" : "Charging Bay";
+          showToast(`${bayLabel} is available — your charging session started automatically!`);
+        } else {
+          setTimeout(() => {
+            if (lastAutoPromoteKey === attemptKey) {
+              lastAutoPromoteKey = "";
+            }
+          }, 1500);
+        }
+      })
+      .catch((err) => {
+        console.warn("[VoltQueue] Auto-promotion deferred:", err && err.message ? err.message : err);
+        setTimeout(() => {
+          if (lastAutoPromoteKey === attemptKey) {
+            lastAutoPromoteKey = "";
+          }
+        }, 1500);
+      })
+      .finally(() => {
+        isAutoPromoting = false;
+      });
   }
 
   function bindPersonalQueueHandlers() {
@@ -1086,13 +1166,7 @@
     if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
-      const cardQueueCount =
-        pq.status === "waiting"
-          ? Number(pq.queuePosition || 0)
-          : pq.status === "charging"
-            ? 0
-            : Number(station.queueCount || 0);
-      totalEl.textContent = String(cardQueueCount);
+      totalEl.textContent = String(Number(pq.totalWaitingCount || 0));
     }
     availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
 
@@ -1293,7 +1367,9 @@
     const vehiclesAhead =
       personalQueue && personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : null;
     const queueCount =
-      vehiclesAhead != null ? vehiclesAhead : Number(station.queueCount || 0);
+      vehiclesAhead != null
+        ? vehiclesAhead
+        : Number((personalQueue && personalQueue.totalWaitingCount) || 0);
 
     // Local fallback only if the backend server itself is unreachable
     const clientMm2 =
