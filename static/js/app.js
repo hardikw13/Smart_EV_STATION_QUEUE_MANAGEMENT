@@ -281,8 +281,10 @@
 
 
   let isLoadingAppState = false;
+  let hasRealtimeSensorData = false;
+  let isJoiningQueue = false;
 
-  async function loadAppState() {
+  async function loadAppState(forceRefresh = false) {
     if (isLoadingAppState) return;
 
     isLoadingAppState = true;
@@ -292,6 +294,10 @@
 
       if (!data) {
         throw new Error("No station data received");
+      }
+
+      if (hasRealtimeSensorData && !forceRefresh) {
+        return;
       }
 
       state.meta = data.meta || state.meta;
@@ -334,6 +340,7 @@
       }
       activeSensorUnsubscribe = window.FirebaseSensorService.subscribeToSensors((data) => {
         if (!data || !Array.isArray(data.stations) || data.stations.length === 0) return;
+        hasRealtimeSensorData = true;
         state.meta = data.meta || state.meta;
         state.stations = data.stations;
         if (!state.stations.some((s) => s.id === state.selectedStationId)) {
@@ -354,8 +361,8 @@
   }
 
   function syncQueueSubscription(stationId) {
-    if (!stationId) return;
-    if (activeQueueStationId === stationId && activeQueueUnsubscribe) {
+    const normalizedId = !stationId || stationId === "stn-1" ? "station_01" : stationId;
+    if (activeQueueStationId === normalizedId && activeQueueUnsubscribe) {
       return;
     }
     if (activeQueueUnsubscribe) {
@@ -366,14 +373,14 @@
       activeBaySessionsUnsubscribe();
       activeBaySessionsUnsubscribe = null;
     }
-    activeQueueStationId = stationId;
+    activeQueueStationId = normalizedId;
 
     if (
       window.FirebaseSensorService &&
       typeof window.FirebaseSensorService.subscribeToStationQueue === "function"
     ) {
       activeQueueUnsubscribe = window.FirebaseSensorService.subscribeToStationQueue(
-        stationId,
+        normalizedId,
         (entriesMap) => {
           state.queueEntries = entriesMap || {};
           renderDashboard();
@@ -387,7 +394,7 @@
       typeof window.FirebaseSensorService.subscribeToBaySessions === "function"
     ) {
       activeBaySessionsUnsubscribe = window.FirebaseSensorService.subscribeToBaySessions(
-        stationId,
+        normalizedId,
         (baySessionsMap) => {
           state.baySessions = baySessionsMap || {};
           const currentStn = getSelectedStation();
@@ -398,7 +405,7 @@
               state.user && state.user.uid
             );
             window.FirebaseSensorService.syncClearedAwaitingBays(
-              stationId,
+              normalizedId,
               merged,
               state.baySessions
             );
@@ -434,9 +441,10 @@
       merged,
       state.carSession.chargingEstimate
     );
-    const hasFirebaseQueue =
-      state.queueEntries && Object.keys(state.queueEntries).length > 0;
-    const queueCount = hasFirebaseQueue ? pq.totalWaitingCount : merged.queueCount;
+    const queueCount =
+      state.meta && state.meta.dataSource === "firebase"
+        ? pq.totalWaitingCount
+        : merged.queueCount;
     const waitInfo = window.QueueModel.estimateWaitTime({
       availableBays: merged.availableBays,
       queueCount,
@@ -668,22 +676,14 @@
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
-    if (personalQueue.status === "waiting") {
-      if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
-      if (kpiQCountEl) kpiQCountEl.textContent = String(personalQueue.queuePosition);
-    } else if (personalQueue.status === "charging") {
-      if (kpiQueueLabel) kpiQueueLabel.textContent = "Queue Waiting";
-      if (kpiQCountEl) kpiQCountEl.textContent = "0";
-    } else {
-      if (kpiQueueLabel) kpiQueueLabel.textContent = "Station Waiting Queue";
-      if (kpiQCountEl) kpiQCountEl.textContent = String(station.queueCount || 0);
-    }
+    if (kpiQueueLabel) kpiQueueLabel.textContent = "Total Waiting Queue";
+    if (kpiQCountEl) kpiQCountEl.textContent = String(personalQueue.totalWaitingCount || 0);
     if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
 
     const effectiveStationQueueCount =
       personalQueue && personalQueue.status === "waiting"
         ? Number(personalQueue.vehiclesAhead || 0)
-        : Number(station.queueCount || 0);
+        : Number(personalQueue.totalWaitingCount || 0);
     const stationFallbackMm2 = window.QueueModel.estimatePersonalWaitTime({
       vehiclesAhead: effectiveStationQueueCount,
       availableBays: station.availableBays,
@@ -794,36 +794,42 @@
 
     if (joinBtn) {
       joinBtn.addEventListener("click", async () => {
+        if (isJoiningQueue) return;
         const station = getSelectedStation();
-        if (!station) return;
+        if (!station) {
+          showElementError("personalQueueError", "Station data is not loaded yet.");
+          return;
+        }
         clearElementError("personalQueueError");
+
+        const pq = state.personalQueue;
+        if (pq && (pq.status === "waiting" || pq.status === "charging")) {
+          showElementError(
+            "personalQueueError",
+            pq.status === "charging"
+              ? "You are currently charging at this station."
+              : "You are already in the waiting queue."
+          );
+          return;
+        }
 
         const vehicleLabel = state.carSession.selectedCar
           ? `${state.carSession.selectedCar.manufacturer} ${state.carSession.selectedCar.model}${state.carSession.selectedCar.variant ? ` (${state.carSession.selectedCar.variant})` : ""
           }`
           : (state.user && state.user.vehicle) || "EV";
 
+        isJoiningQueue = true;
         joinBtn.disabled = true;
         const origText = joinBtn.textContent;
         joinBtn.textContent = "Joining...";
         try {
-          const res = await window.FirebaseSensorService.joinStationQueue(station.id, vehicleLabel);
-          if (res && res.entry && res.entry.entryId) {
-            state.queueEntries = {
-              ...(state.queueEntries || {}),
-              [res.entry.entryId]: res.entry
-            };
-            renderDashboard();
-            renderStationsSection();
-          }
-          showToast(
-            res.alreadyInQueue
-              ? "Synced your active entry in the shared queue"
-              : "Joined the shared charging queue"
-          );
+          const queueStationId = station.id === "stn-1" ? "station_01" : station.id;
+          await window.FirebaseSensorService.joinStationQueue(queueStationId, vehicleLabel);
+          showToast("Joined the shared charging queue");
         } catch (err) {
           showElementError("personalQueueError", err.message || "Unable to join queue.");
         } finally {
+          isJoiningQueue = false;
           joinBtn.disabled = false;
           joinBtn.textContent = origText;
         }
@@ -958,13 +964,7 @@
     if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
-      if (pq.status === "waiting") {
-        totalEl.textContent = String(pq.queuePosition);
-      } else if (pq.status === "charging") {
-        totalEl.textContent = "0";
-      } else {
-        totalEl.textContent = String(station.queueCount || 0);
-      }
+      totalEl.textContent = String(pq.totalWaitingCount != null ? pq.totalWaitingCount : 0);
     }
     availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
 
@@ -1165,7 +1165,9 @@
     const vehiclesAhead =
       personalQueue && personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : null;
     const queueCount =
-      vehiclesAhead != null ? vehiclesAhead : Number(station.queueCount || 0);
+      personalQueue && personalQueue.totalWaitingCount != null
+        ? Number(personalQueue.totalWaitingCount || 0)
+        : Number(station.queueCount || 0);
 
     // Local fallback only if the backend server itself is unreachable
     const clientMm2 = window.QueueModel.estimatePersonalWaitTime({

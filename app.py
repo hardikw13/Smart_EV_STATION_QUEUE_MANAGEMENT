@@ -14,10 +14,11 @@ Features:
 """
 
 from datetime import datetime
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, make_response, render_template, request
 
 from database.db import (
     get_live_rolling_arrival_rate,
+    get_live_service_metrics,
     get_recorded_avg_charging_minutes,
     get_sqlite_connection,
     log_charging_session_event,
@@ -91,11 +92,13 @@ def index():
 # ==================== STATIONS & DASHBOARD API ====================
 @app.route("/api/state", methods=["GET"])
 def api_state():
-    return jsonify({
+    resp = make_response(jsonify({
         "meta": APP_META,
         "stations": [enrich_station(s) for s in STATIONS],
         "mlModelStatus": "ready_synthetic" if load_trained_artifact() is not None else "unavailable",
-    })
+    }))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
 
 
 @app.route("/api/stations", methods=["GET"])
@@ -407,8 +410,9 @@ def api_predict_wait():
     }
 
     # Derive arrival rate and avg charging duration ONLY from recorded SQLite live history
-    recorded_arrival_rate = get_live_rolling_arrival_rate(station_id=station_id, window_minutes=60)
-    recorded_avg_charge = get_recorded_avg_charging_minutes(station_id=station_id, limit=30)
+    hist_metrics = get_live_service_metrics(station_id=station_id, window_minutes=60, session_limit=30)
+    recorded_arrival_rate = hist_metrics["arrival_rate_per_hour"]
+    recorded_avg_charge = hist_metrics["avg_charging_minutes"]
 
     feature_row, feature_meta = build_live_feature_row(
         sensor_payload,
@@ -439,37 +443,58 @@ def api_predict_wait():
         except (TypeError, ValueError):
             queue_count = 0
 
-    mm2_arrival_rate = (
-        float(recorded_arrival_rate)
-        if recorded_arrival_rate is not None and recorded_arrival_rate > 0
-        else float(data.get("arrival_rate", 3.0) or 3.0)
-    )
-    mm2_service_rate = (
-        round(60.0 / float(recorded_avg_charge), 4)
-        if recorded_avg_charge is not None and recorded_avg_charge > 0
-        else float(data.get("service_rate", 2.0) or 2.0)
-    )
+    # Documented dataset-median fallback rates when live history is insufficient,
+    # ensuring both M/M/2 and Random Forest evaluate on consistent station assumptions.
+    DEFAULT_ARRIVAL_RATE = 2.0
+    DEFAULT_AVG_CHARGE_MIN = 34.0
+    if recorded_arrival_rate is not None:
+        mm2_arrival_rate = float(recorded_arrival_rate)
+        arrival_rate_source = "historical_live"
+    elif data.get("arrival_rate") is not None:
+        mm2_arrival_rate = max(0.0, float(data.get("arrival_rate")))
+        arrival_rate_source = "request_parameter"
+    else:
+        mm2_arrival_rate = DEFAULT_ARRIVAL_RATE
+        arrival_rate_source = "documented_dataset_median_fallback"
+
+    if recorded_avg_charge is not None and recorded_avg_charge > 0:
+        mm2_service_rate = round(60.0 / float(recorded_avg_charge), 4)
+        service_rate_source = "historical_live"
+    elif data.get("service_rate") is not None and float(data.get("service_rate")) > 0:
+        mm2_service_rate = float(data.get("service_rate"))
+        service_rate_source = "request_parameter"
+    else:
+        mm2_service_rate = round(60.0 / DEFAULT_AVG_CHARGE_MIN, 4)
+        service_rate_source = "documented_dataset_median_fallback"
 
     vehicles_ahead_raw = data.get("vehicles_ahead")
     effective_ahead = queue_count
     try:
         if vehicles_ahead_raw is not None:
             effective_ahead = max(0, int(vehicles_ahead_raw))
-        mm2_res = estimate_personal_wait_time(
-            vehicles_ahead=effective_ahead,
-            available_bays=avail_bays,
-            occupied_bays=occ_bays,
-            arrival_rate=mm2_arrival_rate,
-            service_rate=mm2_service_rate,
-            avg_service_minutes=recorded_avg_charge,
-        )
     except (TypeError, ValueError):
-        mm2_res = estimate_wait_time(
-            available_bays=avail_bays,
-            queue_count=queue_count,
-            arrival_rate=mm2_arrival_rate,
-            service_rate=mm2_service_rate,
-        )
+        effective_ahead = queue_count
+
+    mm2_station_res = estimate_wait_time(
+        available_bays=avail_bays,
+        queue_count=effective_ahead,
+        arrival_rate=mm2_arrival_rate,
+        service_rate=mm2_service_rate,
+    )
+    if vehicles_ahead_raw is not None:
+        try:
+            mm2_res = estimate_personal_wait_time(
+                vehicles_ahead=effective_ahead,
+                available_bays=avail_bays,
+                occupied_bays=occ_bays,
+                arrival_rate=mm2_arrival_rate,
+                service_rate=mm2_service_rate,
+                avg_service_minutes=recorded_avg_charge if recorded_avg_charge is not None else (60.0 / mm2_service_rate),
+            )
+        except (TypeError, ValueError):
+            mm2_res = mm2_station_res
+    else:
+        mm2_res = mm2_station_res
 
     mm2_wait_minutes = mm2_res.get("waitMinutes", 0)
 
@@ -528,7 +553,7 @@ def api_predict_wait():
         )
 
     final_val = combined["final_wait_minutes"]
-    return jsonify({
+    resp = make_response(jsonify({
         **combined,
         "sensor_stale": sensor_stale,
         "sensor_age_seconds": sensor_age_seconds,
@@ -540,9 +565,18 @@ def api_predict_wait():
         if combined["ml_wait_minutes"] is not None
         else "--",
         "is_synthetic_model": True,
+        "mm2_details": mm2_station_res,
+        "rate_sources": {
+            "arrival_rate_source": arrival_rate_source,
+            "service_rate_source": service_rate_source,
+            "arrival_rate_per_hour": round(mm2_arrival_rate, 4),
+            "service_rate_per_bay_hour": round(mm2_service_rate, 4),
+        },
         "feature_metadata": feature_meta,
         "logged_observation": logged_observation,
-    })
+    }))
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
 
 
 @app.route("/api/history/session", methods=["POST"])

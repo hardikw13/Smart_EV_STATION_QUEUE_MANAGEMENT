@@ -650,23 +650,39 @@ window.FirebaseSensorService = (function () {
   }
 
   function sortWaitingEntries(entriesMap) {
-    const list = Object.values(entriesMap || {}).filter(
-      (entry) => entry && entry.uid && entry.status === "waiting"
-    );
-    list.sort((a, b) => {
+    const nowMs = Date.now();
+    const rawList = Object.values(entriesMap || {}).filter((entry) => {
+      if (!entry || typeof entry.uid !== "string" || !entry.uid.trim()) return false;
+      if (entry.status !== "waiting") return false;
+      if (entry.expiresAt != null && Number(entry.expiresAt) > 0 && nowMs > Number(entry.expiresAt)) {
+        return false;
+      }
+      return true;
+    });
+    rawList.sort((a, b) => {
       const seqDiff = (Number(a.sequence) || 0) - (Number(b.sequence) || 0);
       if (seqDiff !== 0) return seqDiff;
       const timeDiff = (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
       if (timeDiff !== 0) return timeDiff;
       return String(a.entryId || "").localeCompare(String(b.entryId || ""));
     });
-    return list;
+
+    // Enforce one active waiting entry per UID so duplicate records never inflate counts
+    const seenUids = new Set();
+    const uniqueList = [];
+    for (const entry of rawList) {
+      if (seenUids.has(entry.uid)) continue;
+      seenUids.add(entry.uid);
+      uniqueList.push(entry);
+    }
+    return uniqueList;
   }
 
   /**
    * Compute ONLY the current authenticated user's queue position,
-   * vehicles ahead, status, and personalized M/M/2 wait time.
-   * Never exposes other users' private details or vehicles behind the user.
+   * vehicles ahead, status, and personalized M/M/2 wait time from
+   * genuinely active waiting queue entries (single source of truth).
+   * Never double-counts ESP32 hardware entry counters or non-waiting statuses.
    */
   function computePersonalQueueState(entriesMap, currentUid, station, chargingEstimate = null) {
     const availBays = station ? Number(station.availableBays) || 0 : 0;
@@ -674,7 +690,6 @@ window.FirebaseSensorService = (function () {
     const occBays = station ? Number(station.occupiedBays) || Math.max(0, totalBays - availBays) : 0;
     const waitingEntries = sortWaitingEntries(entriesMap);
     const totalWaitingCount = waitingEntries.length;
-    const hardwareQueue = station ? Math.max(0, Number(station.queueCount) || 0) : 0;
 
     if (!currentUid) {
       return {
@@ -717,19 +732,18 @@ window.FirebaseSensorService = (function () {
       };
     }
 
-    // 2. Active waiting entry for this UID
+    // 2. Active waiting entry for this UID (pure FIFO over valid waiting entries)
     const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
-      const hardwareAhead = computeHardwareAheadForEntry(myEntry, station);
-      const vehiclesAhead = hardwareAhead + waitingIdx;
-      const queuePosition = vehiclesAhead + 1;
+      const vehiclesAhead = waitingIdx;
+      const queuePosition = waitingIdx + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,
         availableBays: availBays,
         occupiedBays: occBays,
-        arrivalRate: (station && station.arrivalRate) || 3.0,
-        serviceRate: (station && station.serviceRate) || 2.0,
+        arrivalRate: (station && station.arrivalRate) || 2.0,
+        serviceRate: (station && station.serviceRate) || (60 / 34),
         avgServiceMinutes:
           chargingEstimate && chargingEstimate.chargingMinutes
             ? chargingEstimate.chargingMinutes
@@ -805,6 +819,9 @@ window.FirebaseSensorService = (function () {
     if (!db || !auth || !auth.currentUser) {
       throw new Error("Please sign in with your account to join the charging queue.");
     }
+    if (!stationId) {
+      throw new Error("No valid charging station selected.");
+    }
 
     const uid = auth.currentUser.uid;
     const entriesRef = getQueueEntriesRef(stationId);
@@ -812,7 +829,7 @@ window.FirebaseSensorService = (function () {
     const seqRef = getNextSeqRef(stationId);
     const cleanVehicle = String(vehicleLabel || "EV").trim().slice(0, 80) || "EV";
 
-    // Step 1: Check existing entries in queue_entries to prevent duplicates
+    // Step 1: Reject if user already has an active waiting or charging entry
     const existingSnap = await entriesRef.once("value");
     const existingMap = existingSnap.val() || {};
     const existingActive = Object.values(existingMap).find(
@@ -829,29 +846,35 @@ window.FirebaseSensorService = (function () {
         sequence: existingActive.sequence,
         updatedAt: firebase.database.ServerValue.TIMESTAMP
       });
-      return { alreadyInQueue: true, entry: existingActive };
+      throw new Error(
+        existingActive.status === "charging"
+          ? "You already have an active charging session at this station."
+          : "You already have an active entry in the waiting queue."
+      );
     }
 
-    // Step 2: Atomic per-UID claim transaction to block simultaneous double-joins
+    // Step 2: Atomic per-UID claim transaction to block simultaneous double-joins across tabs/clicks
     const newEntryRef = entriesRef.push();
     const entryId = newEntryRef.key;
+    const nowMs = Date.now();
 
     const claimTx = await activeRef.transaction((current) => {
-      if (
-        current &&
-        (current.status === "waiting" ||
-          current.status === "charging" ||
-          current.status === "claiming")
-      ) {
-        const linkedEntry = current.entryId ? existingMap[current.entryId] : null;
-        const stillActiveInEntries =
-          linkedEntry &&
-          linkedEntry.uid === uid &&
-          (linkedEntry.status === "waiting" || linkedEntry.status === "charging");
-        if (stillActiveInEntries) {
-          return; // Abort transaction: truly active entry exists
+      if (current) {
+        if (current.status === "claiming") {
+          const lockAgeMs = current.updatedAt ? nowMs - Number(current.updatedAt) : 0;
+          if (!current.updatedAt || lockAgeMs < 15000) {
+            return; // Abort: another concurrent join request is in progress
+          }
+        } else if (current.status === "waiting" || current.status === "charging") {
+          const linkedEntry = current.entryId ? existingMap[current.entryId] : null;
+          if (
+            linkedEntry &&
+            linkedEntry.uid === uid &&
+            (linkedEntry.status === "waiting" || linkedEntry.status === "charging")
+          ) {
+            return; // Abort: active entry exists
+          }
         }
-        // Otherwise overwrite stale user_active_queue lock
       }
       return {
         entryId,
@@ -862,34 +885,15 @@ window.FirebaseSensorService = (function () {
     });
 
     if (!claimTx.committed) {
-      throw new Error("You already have an active entry in the queue.");
+      throw new Error("You already have an active or in-progress entry in the queue.");
     }
 
-    // Step 3: Atomic monotonic sequence assignment across all simultaneous users
+    // Step 3: Atomic monotonic sequence assignment across simultaneous users
     try {
-      const [seqTx, sensorSnap] = await Promise.all([
-        seqRef.transaction((currentSeq) => (Number(currentSeq) || 0) + 1),
-        db.ref(`voltqueue/${stationId}/current`).once("value")
-      ]);
+      const seqTx = await seqRef.transaction((currentSeq) => (Number(currentSeq) || 0) + 1);
       if (!seqTx.committed) {
         throw new Error("Could not assign queue sequence. Please try again.");
       }
-
-      const rawSensor = sensorSnap.val() || {};
-      const bay1Stat =
-        rawSensor.bay1 && String(rawSensor.bay1.status || "").toUpperCase() === "EMPTY"
-          ? "Available"
-          : rawSensor.bay1
-            ? "Occupied"
-            : "Available";
-      const bay2Stat =
-        rawSensor.bay2 && String(rawSensor.bay2.status || "").toUpperCase() === "EMPTY"
-          ? "Available"
-          : rawSensor.bay2
-            ? "Occupied"
-            : "Available";
-      const hardwareQueueAtJoin = computeHardwareQueueCount(rawSensor, bay1Stat, bay2Stat);
-      const exitCountAtJoin = Math.max(0, Number(rawSensor.exit) || 0);
 
       const sequence = seqTx.snapshot.val();
       const entry = {
@@ -899,8 +903,6 @@ window.FirebaseSensorService = (function () {
         vehicle: cleanVehicle,
         status: "waiting",
         sequence,
-        hardwareQueueAtJoin,
-        exitCountAtJoin,
         createdAt: firebase.database.ServerValue.TIMESTAMP,
         updatedAt: firebase.database.ServerValue.TIMESTAMP
       };
@@ -916,7 +918,11 @@ window.FirebaseSensorService = (function () {
 
       return { alreadyInQueue: false, entry };
     } catch (err) {
-      // Roll back claim if sequence or write failed
+      try {
+        await newEntryRef.remove();
+      } catch {
+        // Ignore cleanup failure
+      }
       try {
         await activeRef.remove();
       } catch {
@@ -949,8 +955,7 @@ window.FirebaseSensorService = (function () {
     }
 
     const myEntry = waitingEntries[waitingIdx];
-    const hardwareAhead = computeHardwareAheadForEntry(myEntry, mergedStation);
-    const vehiclesAhead = hardwareAhead + waitingIdx;
+    const vehiclesAhead = waitingIdx;
     const availBays = mergedStation ? Number(mergedStation.availableBays) || 0 : 0;
 
     if (availBays <= 0 || vehiclesAhead >= availBays) {
