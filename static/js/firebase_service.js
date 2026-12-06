@@ -780,12 +780,13 @@ window.FirebaseSensorService = (function () {
       };
     }
 
-    // 2. Active waiting entry for this UID (pure FIFO over valid waiting entries)
+    // 2. Active waiting entry for this UID (hardware queue ahead + FIFO app queue ahead)
     const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
-      const vehiclesAhead = waitingIdx;
-      const queuePosition = waitingIdx + 1;
+      const hardwareAhead = computeHardwareAheadForEntry(myEntry, station);
+      const vehiclesAhead = hardwareAhead + waitingIdx;
+      const queuePosition = vehiclesAhead + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,
         availableBays: availBays,

@@ -476,26 +476,16 @@ def api_predict_wait():
     except (TypeError, ValueError):
         effective_ahead = queue_count
 
-    mm2_station_res = estimate_wait_time(
-        available_bays=avail_bays,
-        queue_count=effective_ahead,
-        arrival_rate=mm2_arrival_rate,
-        service_rate=mm2_service_rate,
-    )
-    if vehicles_ahead_raw is not None:
-        try:
-            mm2_res = estimate_personal_wait_time(
-                vehicles_ahead=effective_ahead,
-                available_bays=avail_bays,
-                occupied_bays=occ_bays,
-                arrival_rate=mm2_arrival_rate,
-                service_rate=mm2_service_rate,
-                avg_service_minutes=recorded_avg_charge if recorded_avg_charge is not None else (60.0 / mm2_service_rate),
-            )
-        except (TypeError, ValueError):
-            mm2_res = mm2_station_res
+    if avail_bays > effective_ahead:
+        mm2_res = {"servers": 2, "waitMinutes": 0, "waitLabel": "No wait"}
     else:
-        mm2_res = mm2_station_res
+        mm2_res = estimate_wait_time(
+            available_bays=avail_bays,
+            queue_count=effective_ahead,
+            arrival_rate=mm2_arrival_rate,
+            service_rate=mm2_service_rate,
+        )
+    mm2_station_res = mm2_res
 
     mm2_wait_minutes = mm2_res.get("waitMinutes", 0)
 

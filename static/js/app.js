@@ -956,12 +956,21 @@
         const origText = startBtn.textContent;
         startBtn.textContent = "Starting...";
         try {
+          const queueStationId = mergedStation.id === "stn-1" ? "station_01" : mergedStation.id;
           const res = await window.FirebaseSensorService.startChargingSession(
-            mergedStation.id,
+            queueStationId,
             pq.entryId,
             mergedStation,
             state.baySessions
           );
+          if (res && res.entry && res.entry.entryId) {
+            state.queueEntries = {
+              ...(state.queueEntries || {}),
+              [res.entry.entryId]: res.entry
+            };
+          }
+          renderDashboard();
+          renderStationsSection();
           if (window.EVApi && typeof window.EVApi.logSessionHistory === "function") {
             window.EVApi.logSessionHistory({
               session_key: `${mergedStation.id}:${res.bayId}:${pq.entryId}`,
@@ -1287,13 +1296,15 @@
       vehiclesAhead != null ? vehiclesAhead : Number(station.queueCount || 0);
 
     // Local fallback only if the backend server itself is unreachable
-    const clientMm2 = window.QueueModel.estimatePersonalWaitTime({
-      vehiclesAhead: queueCount,
-      availableBays: station.availableBays,
-      occupiedBays: station.occupiedBays,
-      arrivalRate: station.arrivalRate,
-      serviceRate: station.serviceRate
-    });
+    const clientMm2 =
+      station.availableBays > queueCount
+        ? { waitMinutes: 0, waitLabel: "No wait" }
+        : window.QueueModel.estimateWaitTime({
+            availableBays: station.availableBays,
+            queueCount,
+            arrivalRate: station.arrivalRate,
+            serviceRate: station.serviceRate
+          });
 
     const sig = [
       station.id,
