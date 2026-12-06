@@ -518,6 +518,7 @@ window.FirebaseSensorService = (function () {
         return Math.max(0, entryCount - exitCount - occupiedBays);
       }
     }
+    if (occupiedBays === 0) return 0;
     return occupiedBays >= 2 ? Math.max(0, Number(raw && raw.queue) || 0) : 0;
   }
 
@@ -529,7 +530,8 @@ window.FirebaseSensorService = (function () {
     const currentExit = station ? Math.max(0, Number(station.exitCount) || 0) : 0;
     const exitAtJoin = Math.max(0, Number(entry.exitCountAtJoin) || 0);
     const exitsSinceJoin = Math.max(0, currentExit - exitAtJoin);
-    return Math.max(0, Number(entry.hardwareQueueAtJoin) - exitsSinceJoin);
+    const snapshotRemaining = Math.max(0, Number(entry.hardwareQueueAtJoin) - exitsSinceJoin);
+    return Math.min(snapshotRemaining, currentHardwareQueue);
   }
 
   function normalizeBayId(rawId, index = 0) {

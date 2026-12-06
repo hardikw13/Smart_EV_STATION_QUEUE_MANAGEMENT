@@ -696,80 +696,90 @@
         ? formatHybridDecimalMinutes(backendWaitMinutes)
         : formatHybridDecimalMinutes(stationFallbackMm2.waitMinutes);
 
+    const kpiWaitEl = document.getElementById("kpiWaitTime");
+    const sumQueueEl = document.getElementById("summaryQueueCount");
+    const sumWaitEl = document.getElementById("summaryWaitLabel");
+
     if (personalQueue.status === "waiting") {
       if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
       const waitDisplay =
         backendWaitMinutes != null
           ? formatHybridDecimalMinutes(backendWaitMinutes)
           : formatHybridDecimalMinutes(personalQueue.waitMinutes);
-      document.getElementById("kpiWaitTime").textContent = waitDisplay;
-      document.getElementById("summaryQueueCount").textContent =
-        `#${personalQueue.queuePosition} (${personalQueue.vehiclesAhead} ahead)`;
-      document.getElementById("summaryWaitLabel").textContent = waitDisplay;
+      if (kpiWaitEl) kpiWaitEl.textContent = waitDisplay;
+      if (sumQueueEl) {
+        sumQueueEl.textContent = `#${personalQueue.queuePosition} (${personalQueue.vehiclesAhead} ahead)`;
+      }
+      if (sumWaitEl) sumWaitEl.textContent = waitDisplay;
     } else if (personalQueue.status === "charging") {
       if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
-      document.getElementById("kpiWaitTime").textContent = "Charging";
-      document.getElementById("summaryQueueCount").textContent = "Charging";
-      document.getElementById("summaryWaitLabel").textContent = "0 min";
+      if (kpiWaitEl) kpiWaitEl.textContent = "Charging";
+      if (sumQueueEl) sumQueueEl.textContent = "Charging";
+      if (sumWaitEl) sumWaitEl.textContent = "0 min";
     } else if (personalQueue.status === "completed") {
       if (kpiWaitLabel) kpiWaitLabel.textContent = "Est. Wait Time";
-      document.getElementById("kpiWaitTime").textContent = unifiedStationWaitLabel;
-      document.getElementById("summaryQueueCount").textContent = "Completed (Last Session)";
-      document.getElementById("summaryWaitLabel").textContent = unifiedStationWaitLabel;
+      if (kpiWaitEl) kpiWaitEl.textContent = unifiedStationWaitLabel;
+      if (sumQueueEl) sumQueueEl.textContent = "Completed (Last Session)";
+      if (sumWaitEl) sumWaitEl.textContent = unifiedStationWaitLabel;
     } else {
       if (kpiWaitLabel) kpiWaitLabel.textContent = "Est. Wait Time";
-      document.getElementById("kpiWaitTime").textContent = unifiedStationWaitLabel;
-      document.getElementById("summaryQueueCount").textContent = currentUid ? "Not in Queue" : "Sign in to view";
-      document.getElementById("summaryWaitLabel").textContent = unifiedStationWaitLabel;
+      if (kpiWaitEl) kpiWaitEl.textContent = unifiedStationWaitLabel;
+      if (sumQueueEl) sumQueueEl.textContent = currentUid ? "Not in Queue" : "Sign in to view";
+      if (sumWaitEl) sumWaitEl.textContent = unifiedStationWaitLabel;
     }
 
-    document.getElementById("queueMethodBadge").textContent = isDemo ? "Live Queue (Demo Mode)" : "Live Shared Queue";
+    const queueMethodBadgeEl = document.getElementById("queueMethodBadge");
+    if (queueMethodBadgeEl) {
+      queueMethodBadgeEl.textContent = isDemo ? "Live Queue (Demo Mode)" : "Live Shared Queue";
+    }
 
     renderPersonalQueueCard(station, personalQueue, currentUid);
     refreshHybridPrediction(station, personalQueue);
 
     // Render 2 Bay Cards (Bay 1 and Bay 2) showing both hardware sensor & software session state
     const baysGrid = document.getElementById("baysGrid");
-    baysGrid.innerHTML = "";
+    if (baysGrid) {
+      baysGrid.innerHTML = "";
 
-    station.bays.slice(0, 2).forEach((bay) => {
-      const isAvail = bay.status === "Available";
-      const card = document.createElement("article");
-      card.className = `bay-card ${isAvail ? "available" : "occupied"}`;
-      card.setAttribute("tabindex", "0");
-      card.setAttribute("role", "button");
-      card.setAttribute("aria-label", `${bay.name}, ${bay.status}`);
+      station.bays.slice(0, 2).forEach((bay) => {
+        const isAvail = bay.status === "Available";
+        const card = document.createElement("article");
+        card.className = `bay-card ${isAvail ? "available" : "occupied"}`;
+        card.setAttribute("tabindex", "0");
+        card.setAttribute("role", "button");
+        card.setAttribute("aria-label", `${bay.name}, ${bay.status}`);
 
-      card.innerHTML = `
-        <div class="bay-top">
-          <span class="bay-title">${bay.name}</span>
-          <div class="header-actions">
-            ${isDemo ? '<span class="badge badge-sample">DEMO</span>' : ""}
-            <span class="badge ${isAvail ? "badge-available" : "badge-occupied"}">${bay.status}</span>
+        card.innerHTML = `
+          <div class="bay-top">
+            <span class="bay-title">${bay.name}</span>
+            <div class="header-actions">
+              ${isDemo ? '<span class="badge badge-sample">DEMO</span>' : ""}
+              <span class="badge ${isAvail ? "badge-available" : "badge-occupied"}">${bay.status}</span>
+            </div>
           </div>
-        </div>
-        <div class="bay-visual">
-          <div>
-            <div class="bay-power">${escapeHtml(bay.sessionLabel || (isAvail ? "Ready for Charging" : "Currently in Use"))}</div>
-            <div class="bay-connector">${escapeHtml(bay.sensorNote || bay.sensorState || (isDemo ? "Demo sensor reading" : "Sensor reading"))}</div>
+          <div class="bay-visual">
+            <div>
+              <div class="bay-power">${escapeHtml(bay.sessionLabel || (isAvail ? "Ready for Charging" : "Currently in Use"))}</div>
+              <div class="bay-connector">${escapeHtml(bay.sensorNote || bay.sensorState || (isDemo ? "Demo sensor reading" : "Sensor reading"))}</div>
+            </div>
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+            </svg>
           </div>
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
-          </svg>
-        </div>
-        <span class="bay-footer-link">View Bay Details &rarr;</span>
-      `;
+          <span class="bay-footer-link">View Bay Details &rarr;</span>
+        `;
 
-      card.addEventListener("click", () => openBayModal(bay, station));
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          openBayModal(bay, station);
-        }
+        card.addEventListener("click", () => openBayModal(bay, station));
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openBayModal(bay, station);
+          }
+        });
+
+        baysGrid.appendChild(card);
       });
-
-      baysGrid.appendChild(card);
-    });
+    }
 
     renderDashboardStationSummary(station, isDemo);
     renderSessionTimeBreakdown(station, sessionTimes, personalQueue);
@@ -945,7 +955,7 @@
     const leaveBtn = document.getElementById("leaveQueueBtn");
     const guestLoginBtn = document.getElementById("guestQueueLoginBtn");
 
-    if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl) return;
+    if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
       if (pq.status === "waiting") {
@@ -1951,6 +1961,7 @@
 
   function renderDashboardStationSummary(station, isDemo) {
     const el = document.getElementById("dashboardStationSummary");
+    if (!el) return;
     el.innerHTML = `
       <p><strong>${station.name}</strong> ${isDemo ? '<span class="badge badge-sample">DEMO</span>' : ""}</p>
       <p class="muted small-note">${station.location}</p>
