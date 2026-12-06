@@ -133,49 +133,87 @@ window.QueueModel = (function () {
   function estimateWaitTime({
     availableBays = 0,
     queueCount = 0,
-    arrivalRate = 3.0,
-    serviceRate = 2.0
+    arrivalRate = 2.0,
+    serviceRate = 60 / 34
   } = {}) {
     const c = SERVERS;
-    const avail = Math.max(0, Number(availableBays) || 0);
+    const avail = Math.max(0, Math.min(c, Number(availableBays) || 0));
     const queued = Math.max(0, Number(queueCount) || 0);
-    const lam = Math.max(0.01, Number(arrivalRate) || 0.01);
+    const lam = Math.max(0, Number(arrivalRate) || 0);
     const mu = Math.max(0.01, Number(serviceRate) || 0.01);
 
-    if (avail > 0 && queued === 0) {
+    const trafficIntensity = lam / mu;
+    const rho = lam / (c * mu);
+    const avgServiceMinutes = 60 / mu;
+    const isStable = lam < c * mu;
+
+    if (avail > queued) {
       return {
         servers: c,
+        arrivalRate: Number(lam.toFixed(4)),
+        serviceRate: Number(mu.toFixed(4)),
+        utilization: Number(rho.toFixed(4)),
+        isStable,
+        wqMinutes: 0,
+        totalSystemMinutes: Number(avgServiceMinutes.toFixed(2)),
         waitMinutes: 0,
         waitLabel: "No wait"
       };
     }
 
-    const trafficIntensity = lam / mu;
-    const rho = lam / (c * mu);
-    let modelWaitMin = 0;
+    const vehiclesNeedingTurn = queued - avail + 1;
+    const backlogWaitMin = (vehiclesNeedingTurn / (c * mu)) * 60;
 
-    if (rho >= 1) {
-      modelWaitMin = Math.round(((queued + 1) / (c * mu)) * 60);
-    } else {
-      let sumTerms = 0;
-      for (let n = 0; n < c; n++) {
-        sumTerms += Math.pow(trafficIntensity, n) / factorial(n);
-      }
-      const lastTerm = (Math.pow(trafficIntensity, c) / factorial(c)) * (1 / (1 - rho));
-      const p0 = 1 / (sumTerms + lastTerm);
-      const probWait = ((Math.pow(trafficIntensity, c) / factorial(c)) * (1 / (1 - rho))) * p0;
-      const lq = probWait * (rho / (1 - rho));
-      modelWaitMin = Math.round((lq / lam) * 60);
+    if (lam === 0) {
+      const waitMinutes = Number(backlogWaitMin.toFixed(2));
+      return {
+        servers: c,
+        arrivalRate: 0,
+        serviceRate: Number(mu.toFixed(4)),
+        utilization: 0,
+        isStable: true,
+        wqMinutes: 0,
+        totalSystemMinutes: Number((waitMinutes + avgServiceMinutes).toFixed(2)),
+        waitMinutes,
+        waitLabel: waitMinutes > 0 ? `Approx. ${Math.round(waitMinutes)} min` : "No wait"
+      };
     }
 
-    const aheadCount = queued + (avail === 0 ? 1 : 0);
-    const queueBasedWaitMin = Math.round((aheadCount / (c * mu)) * 60);
-    const waitMinutes = Math.max(5, modelWaitMin, queueBasedWaitMin);
+    if (!isStable) {
+      const waitMinutes = Number(backlogWaitMin.toFixed(2));
+      return {
+        servers: c,
+        arrivalRate: Number(lam.toFixed(4)),
+        serviceRate: Number(mu.toFixed(4)),
+        utilization: Number(rho.toFixed(4)),
+        isStable: false,
+        wqMinutes: waitMinutes,
+        totalSystemMinutes: Number((waitMinutes + avgServiceMinutes).toFixed(2)),
+        waitMinutes,
+        waitLabel: `Approx. ${Math.round(waitMinutes)} min`
+      };
+    }
 
+    let sumTerms = 0;
+    for (let n = 0; n < c; n++) {
+      sumTerms += Math.pow(trafficIntensity, n) / factorial(n);
+    }
+    const cTerm = (Math.pow(trafficIntensity, c) / factorial(c)) * (1 / (1 - rho));
+    const p0 = 1 / (sumTerms + cTerm);
+    const lq = (p0 * Math.pow(trafficIntensity, c) * rho) / (factorial(c) * Math.pow(1 - rho, 2));
+    const wqMinutes = (lq / lam) * 60;
+
+    const waitMinutes = Number(Math.max(wqMinutes, backlogWaitMin).toFixed(2));
     return {
       servers: c,
+      arrivalRate: Number(lam.toFixed(4)),
+      serviceRate: Number(mu.toFixed(4)),
+      utilization: Number(rho.toFixed(4)),
+      isStable: true,
+      wqMinutes: Number(wqMinutes.toFixed(2)),
+      totalSystemMinutes: Number((waitMinutes + avgServiceMinutes).toFixed(2)),
       waitMinutes,
-      waitLabel: `Approx. ${waitMinutes} min`
+      waitLabel: waitMinutes >= 1 ? `Approx. ${Math.round(waitMinutes)} min` : "Under 1 min"
     };
   }
 

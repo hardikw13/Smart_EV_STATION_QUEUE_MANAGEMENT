@@ -86,54 +86,116 @@ def estimate_charging_duration(
 def estimate_wait_time(
     available_bays: int,
     queue_count: int = 0,
-    arrival_rate: float = 3.0,
-    service_rate: float = 2.0,
+    arrival_rate: float = 2.0,
+    service_rate: float = 60.0 / 34.0,
 ) -> dict:
     """
-    Estimate waiting time (in minutes) for a 2-bay charging station.
+    Estimate waiting time (in minutes) for a 2-bay (M/M/2) charging station
+    using the exact Erlang-C queueing formulas.
 
-    Args:
-        available_bays: Number of currently available bays (0 to 2).
-        queue_count:    Sensor-detected number of vehicles waiting.
-        arrival_rate:   Estimated vehicle arrival rate (vehicles/hour).
-        service_rate:   Estimated service rate per bay (vehicles/hour).
+    Returns separate queue waiting time (Wq) and total system time (W = Wq + 1/mu).
     """
     c = SERVERS
-    avail = max(0, int(available_bays))
+    avail = max(0, min(c, int(available_bays)))
     queued = max(0, int(queue_count))
-    lam = max(0.01, float(arrival_rate or 0.01))
+    lam = max(0.0, float(arrival_rate or 0.0))
     mu = max(0.01, float(service_rate or 0.01))
 
-    if avail > 0 and queued == 0:
+    traffic_intensity = lam / mu
+    rho = lam / (c * mu)
+    avg_service_minutes = 60.0 / mu
+    is_stable = lam < (c * mu)
+
+    # Free bay immediately available and no backlog blocking it
+    if avail > queued:
         return {
             "servers": c,
-            "waitMinutes": 0,
+            "arrivalRate": round(lam, 4),
+            "serviceRate": round(mu, 4),
+            "trafficIntensity": round(traffic_intensity, 4),
+            "utilization": round(rho, 4),
+            "isStable": is_stable,
+            "p0": 1.0 if lam == 0.0 else None,
+            "probWait": 0.0,
+            "lq": 0.0,
+            "wqMinutes": 0.0,
+            "avgServiceMinutes": round(avg_service_minutes, 2),
+            "totalSystemMinutes": round(avg_service_minutes, 2),
+            "waitMinutes": 0.0,
             "waitLabel": "No wait",
         }
 
-    # 2-server queueing baseline combined with observed sensor queue count
-    traffic_intensity = lam / mu
-    rho = lam / (c * mu)
+    # Current backlog clearing time across c=2 bays for queued vehicles ahead
+    vehicles_needing_turn = queued - avail + 1
+    backlog_wait_minutes = (vehicles_needing_turn / (c * mu)) * 60.0
 
-    if rho >= 1.0:
-        model_wait = round(((queued + 1) / (c * mu)) * 60)
-    else:
-        sum_terms = sum((traffic_intensity ** n) / math.factorial(n) for n in range(c))
-        last_term = ((traffic_intensity ** c) / math.factorial(c)) * (1.0 / (1.0 - rho))
-        p0 = 1.0 / (sum_terms + last_term)
-        prob_wait = (((traffic_intensity ** c) / math.factorial(c)) * (1.0 / (1.0 - rho))) * p0
-        lq = prob_wait * (rho / (1.0 - rho))
-        model_wait = round((lq / lam) * 60.0)
+    # Handle zero arrival rate explicitly without inventing synthetic traffic
+    if lam == 0.0:
+        wait_minutes = round(backlog_wait_minutes, 2)
+        return {
+            "servers": c,
+            "arrivalRate": 0.0,
+            "serviceRate": round(mu, 4),
+            "trafficIntensity": 0.0,
+            "utilization": 0.0,
+            "isStable": True,
+            "p0": 1.0,
+            "probWait": 0.0,
+            "lq": 0.0,
+            "wqMinutes": 0.0,
+            "avgServiceMinutes": round(avg_service_minutes, 2),
+            "totalSystemMinutes": round(wait_minutes + avg_service_minutes, 2),
+            "waitMinutes": wait_minutes,
+            "waitLabel": f"Approx. {round(wait_minutes)} min" if wait_minutes > 0 else "No wait",
+        }
 
-    # Ensure estimate reflects the sensor-detected queue ahead of the driver
-    ahead_count = queued + (1 if avail == 0 else 0)
-    queue_based_wait = round((ahead_count / (c * mu)) * 60.0)
-    wait_minutes = max(5, model_wait, queue_based_wait)
+    # Unstable queue condition (lambda >= 2 * mu, rho >= 1)
+    if not is_stable:
+        wait_minutes = round(backlog_wait_minutes, 2)
+        return {
+            "servers": c,
+            "arrivalRate": round(lam, 4),
+            "serviceRate": round(mu, 4),
+            "trafficIntensity": round(traffic_intensity, 4),
+            "utilization": round(rho, 4),
+            "isStable": False,
+            "p0": 0.0,
+            "probWait": 1.0,
+            "lq": None,
+            "wqMinutes": wait_minutes,
+            "avgServiceMinutes": round(avg_service_minutes, 2),
+            "totalSystemMinutes": round(wait_minutes + avg_service_minutes, 2),
+            "waitMinutes": wait_minutes,
+            "waitLabel": f"Approx. {round(wait_minutes)} min",
+        }
+
+    # Exact Erlang-C formulas for M/M/2 (c = 2, rho < 1)
+    sum_terms = sum((traffic_intensity ** n) / math.factorial(n) for n in range(c))
+    c_term = ((traffic_intensity ** c) / math.factorial(c)) * (1.0 / (1.0 - rho))
+    p0 = 1.0 / (sum_terms + c_term)
+    prob_wait = c_term * p0
+    lq = (p0 * (traffic_intensity ** c) * rho) / (math.factorial(c) * ((1.0 - rho) ** 2))
+    wq_hours = lq / lam
+    wq_minutes = wq_hours * 60.0
+
+    wait_minutes = round(max(wq_minutes, backlog_wait_minutes), 2)
+    total_system_minutes = round(wait_minutes + avg_service_minutes, 2)
 
     return {
         "servers": c,
+        "arrivalRate": round(lam, 4),
+        "serviceRate": round(mu, 4),
+        "trafficIntensity": round(traffic_intensity, 4),
+        "utilization": round(rho, 4),
+        "isStable": True,
+        "p0": round(p0, 6),
+        "probWait": round(prob_wait, 6),
+        "lq": round(lq, 6),
+        "wqMinutes": round(wq_minutes, 2),
+        "avgServiceMinutes": round(avg_service_minutes, 2),
+        "totalSystemMinutes": total_system_minutes,
         "waitMinutes": wait_minutes,
-        "waitLabel": f"Approx. {wait_minutes} min",
+        "waitLabel": f"Approx. {round(wait_minutes)} min" if wait_minutes >= 1 else "Under 1 min",
     }
 
 

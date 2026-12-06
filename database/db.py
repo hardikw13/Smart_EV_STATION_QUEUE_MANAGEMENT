@@ -328,8 +328,9 @@ def get_live_rolling_arrival_rate(
     window_minutes: int = 60,
 ) -> Optional[float]:
     """
-    Derive rolling 60-min arrival rate (vehicles/hour) strictly from recorded LIVE_HARDWARE rows.
-    Returns None unless at least 2 readings with entry_count span >= 5 minutes.
+    Derive rolling 60-min arrival rate (vehicles/hour) strictly from recorded LIVE_HARDWARE
+    observations: lambda = valid_vehicle_arrivals / observation_hours.
+    Returns None unless recorded readings span >= 5 minutes.
     """
     conn = get_live_history_connection(create_if_missing=False)
     if conn is None:
@@ -373,6 +374,28 @@ def get_live_rolling_arrival_rate(
         return None
     finally:
         conn.close()
+
+
+def get_live_service_metrics(
+    station_id: str = "station_01",
+    window_minutes: int = 60,
+    session_limit: int = 30,
+) -> dict:
+    """
+    Gather historical arrival rate (lambda) and completed charging duration stats (mu).
+    Explicitly flags when live records are insufficient so callers do not disguise defaults
+    as real hardware measurements.
+    """
+    arr_rate = get_live_rolling_arrival_rate(station_id=station_id, window_minutes=window_minutes)
+    avg_chg = get_recorded_avg_charging_minutes(station_id=station_id, limit=session_limit)
+    service_rate = round(60.0 / avg_chg, 4) if avg_chg is not None and avg_chg > 0 else None
+    return {
+        "arrival_rate_per_hour": arr_rate,
+        "arrival_rate_available": arr_rate is not None,
+        "avg_charging_minutes": avg_chg,
+        "service_rate_per_bay_hour": service_rate,
+        "service_rate_available": service_rate is not None,
+    }
 
 
 def log_charging_session_event(
