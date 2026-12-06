@@ -87,7 +87,7 @@
       state.activeSection = "auth";
     }
 
-    // Keep UI synced with Firebase Auth session state
+    // Keep UI synced with Firebase Auth session state and RTDB listeners
     window.FirebaseSensorService.onAuthStateChanged((fbUser) => {
       if (isAuthSubmitting) return;
 
@@ -97,13 +97,19 @@
         if (state.activeSection === "auth") {
           switchSection("stations");
         }
+        startRealtimeSubscriptions(true);
+        loadAppState(true);
         renderDashboard();
         renderProfileSection();
-      } else if (!state.isGuest && state.user) {
-        saveUser(null);
-        if (state.activeSection !== "auth") {
-          switchSection("auth");
+      } else {
+        stopRealtimeSubscriptions();
+        if (!state.isGuest && state.user) {
+          saveUser(null);
+          if (state.activeSection !== "auth") {
+            switchSection("auth");
+          }
         }
+        loadAppState(true);
         renderDashboard();
         renderProfileSection();
       }
@@ -113,7 +119,13 @@
       hydrateSelectedCarFromUser(state.user);
     }
 
-    startRealtimeSubscriptions();
+    if (
+      window.FirebaseSensorService &&
+      typeof window.FirebaseSensorService.hasActiveAuthSession === "function" &&
+      window.FirebaseSensorService.hasActiveAuthSession()
+    ) {
+      startRealtimeSubscriptions(true);
+    }
     loadAppState();
     // Polling fallback when Firebase realtime subscription is not active
     setInterval(() => {
@@ -329,16 +341,51 @@
     }
   }
 
-  function startRealtimeSubscriptions() {
+  function stopRealtimeSubscriptions() {
+    if (activeSensorUnsubscribe) {
+      activeSensorUnsubscribe();
+      activeSensorUnsubscribe = null;
+    }
+    if (activeQueueUnsubscribe) {
+      activeQueueUnsubscribe();
+      activeQueueUnsubscribe = null;
+    }
+    if (activeBaySessionsUnsubscribe) {
+      activeBaySessionsUnsubscribe();
+      activeBaySessionsUnsubscribe = null;
+    }
+    activeQueueStationId = null;
+    hasRealtimeSensorData = false;
+    state.queueEntries = {};
+    state.baySessions = {};
+  }
+
+  function startRealtimeSubscriptions(forceRestart = false) {
     if (
-      window.FirebaseSensorService &&
-      typeof window.FirebaseSensorService.isFirebaseConfigured === "function" &&
-      window.FirebaseSensorService.isFirebaseConfigured()
+      !window.FirebaseSensorService ||
+      typeof window.FirebaseSensorService.isFirebaseConfigured !== "function" ||
+      !window.FirebaseSensorService.isFirebaseConfigured()
     ) {
-      if (activeSensorUnsubscribe) {
-        activeSensorUnsubscribe();
-      }
-      activeSensorUnsubscribe = window.FirebaseSensorService.subscribeToSensors((data) => {
+      return;
+    }
+    if (
+      typeof window.FirebaseSensorService.hasActiveAuthSession === "function" &&
+      !window.FirebaseSensorService.hasActiveAuthSession()
+    ) {
+      return;
+    }
+    if (forceRestart) {
+      stopRealtimeSubscriptions();
+    } else if (activeSensorUnsubscribe && activeQueueUnsubscribe) {
+      return;
+    }
+
+    if (activeSensorUnsubscribe) {
+      activeSensorUnsubscribe();
+      activeSensorUnsubscribe = null;
+    }
+    activeSensorUnsubscribe = window.FirebaseSensorService.subscribeToSensors(
+      (data) => {
         if (!data || !Array.isArray(data.stations) || data.stations.length === 0) return;
         hasRealtimeSensorData = true;
         state.meta = data.meta || state.meta;
@@ -354,15 +401,25 @@
         renderDashboard();
         renderStationsSection();
         renderProfileSection();
-      });
+      },
+      () => {
+        activeSensorUnsubscribe = null;
+      }
+    );
 
-      syncQueueSubscription("station_01");
-    }
+    syncQueueSubscription("station_01", forceRestart);
   }
 
-  function syncQueueSubscription(stationId) {
+  function syncQueueSubscription(stationId, forceRestart = false) {
+    if (
+      window.FirebaseSensorService &&
+      typeof window.FirebaseSensorService.hasActiveAuthSession === "function" &&
+      !window.FirebaseSensorService.hasActiveAuthSession()
+    ) {
+      return;
+    }
     const normalizedId = !stationId || stationId === "stn-1" ? "station_01" : stationId;
-    if (activeQueueStationId === normalizedId && activeQueueUnsubscribe) {
+    if (!forceRestart && activeQueueStationId === normalizedId && activeQueueUnsubscribe) {
       return;
     }
     if (activeQueueUnsubscribe) {
@@ -385,6 +442,10 @@
           state.queueEntries = entriesMap || {};
           renderDashboard();
           renderStationsSection();
+        },
+        () => {
+          activeQueueUnsubscribe = null;
+          activeQueueStationId = null;
         }
       );
     }
@@ -412,6 +473,9 @@
           }
           renderDashboard();
           renderStationsSection();
+        },
+        () => {
+          activeBaySessionsUnsubscribe = null;
         }
       );
     }
@@ -824,7 +888,15 @@
         joinBtn.textContent = "Joining...";
         try {
           const queueStationId = station.id === "stn-1" ? "station_01" : station.id;
-          await window.FirebaseSensorService.joinStationQueue(queueStationId, vehicleLabel);
+          const res = await window.FirebaseSensorService.joinStationQueue(queueStationId, vehicleLabel);
+          if (res && res.entry && res.entry.entryId) {
+            state.queueEntries = {
+              ...(state.queueEntries || {}),
+              [res.entry.entryId]: res.entry
+            };
+            renderDashboard();
+            renderStationsSection();
+          }
           showToast("Joined the shared charging queue");
         } catch (err) {
           showElementError("personalQueueError", err.message || "Unable to join queue.");
@@ -927,7 +999,15 @@
         clearElementError("personalQueueError");
         leaveBtn.disabled = true;
         try {
-          await window.FirebaseSensorService.leaveStationQueue(station.id, pq.entryId);
+          const updatedEntry = await window.FirebaseSensorService.leaveStationQueue(station.id, pq.entryId);
+          if (updatedEntry && updatedEntry.entryId) {
+            state.queueEntries = {
+              ...(state.queueEntries || {}),
+              [updatedEntry.entryId]: updatedEntry
+            };
+            renderDashboard();
+            renderStationsSection();
+          }
           showToast("You left the charging queue");
         } catch (err) {
           showElementError("personalQueueError", err.message || "Could not leave queue.");
@@ -3250,6 +3330,7 @@
     });
 
     document.getElementById("logoutBtn").addEventListener("click", async () => {
+      stopRealtimeSubscriptions();
       try {
         await window.FirebaseSensorService.logout();
       } catch {
@@ -3346,6 +3427,8 @@
       const res = await window.FirebaseSensorService.login(email, password);
       saveUser(res.user);
       await hydrateSelectedCarFromUser(res.user);
+      startRealtimeSubscriptions(true);
+      loadAppState(true);
       resetStationSearch();
       switchSection("stations");
       renderCarEstimator();
@@ -3414,6 +3497,8 @@
     try {
       const res = await window.FirebaseSensorService.signup({ name, email, vehicle, password });
       saveUser(res.user);
+      startRealtimeSubscriptions(true);
+      loadAppState(true);
       if (state.signupSelectedCar) {
         state.carSession.selectedCar = state.signupSelectedCar;
         recomputeChargingIfReady();

@@ -385,13 +385,16 @@ window.FirebaseSensorService = (function () {
    * Subscribe hook for future Firebase real-time sensor updates.
    */
 
+  function hasActiveAuthSession() {
+    return Boolean(auth && auth.currentUser);
+  }
+
   /**
-   * Subscribe to real-time Firebase sensor updates.
+   * Subscribe to real-time Firebase sensor updates (requires authenticated Firebase user).
    */
-  function subscribeToSensors(onUpdate) {
-    if (!db) {
-      console.error("Firebase Database is not initialized");
-      return () => { };
+  function subscribeToSensors(onUpdate, onError) {
+    if (!db || !auth || !auth.currentUser) {
+      return null;
     }
 
     const stationRef = db.ref(
@@ -467,6 +470,7 @@ window.FirebaseSensorService = (function () {
 
     stationRef.on("value", handleUpdate, (error) => {
       console.error("Firebase listener error:", error);
+      if (typeof onError === "function") onError(error);
     });
 
     // Stop listening when no longer required
@@ -690,6 +694,10 @@ window.FirebaseSensorService = (function () {
       uniqueList.push(entry);
     }
     return uniqueList;
+  }
+
+  function getWaitingQueueCount(entriesMap) {
+    return sortWaitingEntries(entriesMap).length;
   }
 
   /**
@@ -1205,9 +1213,9 @@ window.FirebaseSensorService = (function () {
    * Real-time Firebase RTDB listener for the shared station queue.
    * Fires immediately across all connected users whenever any entry changes.
    */
-  function subscribeToStationQueue(stationId = "station_01", onQueueUpdate) {
-    if (!db) {
-      return () => { };
+  function subscribeToStationQueue(stationId = "station_01", onQueueUpdate, onError) {
+    if (!db || !auth || !auth.currentUser) {
+      return null;
     }
 
     const entriesRef = getQueueEntriesRef(stationId);
@@ -1217,6 +1225,7 @@ window.FirebaseSensorService = (function () {
 
     entriesRef.on("value", handleSnapshot, (error) => {
       console.error("Firebase queue listener error:", error);
+      if (typeof onError === "function") onError(error);
     });
 
     return () => {
@@ -1227,9 +1236,9 @@ window.FirebaseSensorService = (function () {
   /**
    * Real-time Firebase RTDB listener for charging bay software sessions.
    */
-  function subscribeToBaySessions(stationId = "station_01", onBaySessionsUpdate) {
-    if (!db) {
-      return () => { };
+  function subscribeToBaySessions(stationId = "station_01", onBaySessionsUpdate, onError) {
+    if (!db || !auth || !auth.currentUser) {
+      return null;
     }
 
     const baySessionsRef = getBaySessionsRef(stationId);
@@ -1239,6 +1248,7 @@ window.FirebaseSensorService = (function () {
 
     baySessionsRef.on("value", handleSnapshot, (error) => {
       console.error("Firebase bay sessions listener error:", error);
+      if (typeof onError === "function") onError(error);
     });
 
     return () => {
@@ -1258,11 +1268,14 @@ window.FirebaseSensorService = (function () {
   return {
     isFirebaseConfigured,
     isMapConfigured,
+    hasActiveAuthSession,
     getAuth,
     loadStationState,
     subscribeToSensors,
     mergeStationBayStates,
     syncClearedAwaitingBays,
+    sortWaitingEntries,
+    getWaitingQueueCount,
     computePersonalQueueState,
     joinStationQueue,
     startChargingSession,
