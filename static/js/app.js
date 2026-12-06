@@ -297,6 +297,7 @@
   let isJoiningQueue = false;
   let isAutoPromoting = false;
   let lastAutoPromoteKey = "";
+  let lastObservedAvailableBays = null;
 
   async function loadAppState(forceRefresh = false) {
     if (isLoadingAppState) return;
@@ -360,6 +361,7 @@
     hasRealtimeSensorData = false;
     isAutoPromoting = false;
     lastAutoPromoteKey = "";
+    lastObservedAvailableBays = null;
     state.queueEntries = {};
     state.baySessions = {};
   }
@@ -760,9 +762,15 @@
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
-    const displayQueueCount = Number(personalQueue.totalWaitingCount || 0);
+    const displayQueueCount =
+      personalQueue.status === "waiting"
+        ? Number(personalQueue.vehiclesAhead || 0)
+        : personalQueue.status === "charging"
+          ? 0
+          : Number(personalQueue.totalWaitingCount || 0);
     if (kpiQueueLabel) {
-      kpiQueueLabel.textContent = "Total Waiting Queue";
+      kpiQueueLabel.textContent =
+        personalQueue.status === "waiting" ? "Queue Ahead of You" : "Total Waiting Queue";
     }
     if (kpiQCountEl) kpiQCountEl.textContent = String(displayQueueCount);
     const kpiAfter = kpiQCountEl ? kpiQCountEl.textContent : null;
@@ -770,6 +778,7 @@
 
     console.log("[VoltQueue Debug] Stages 6-7 (renderDashboard KPI update):", {
       firebaseStationId: station.id,
+      hardwareQueueCount: station.queueCount,
       rawEntryCount: Object.keys(state.queueEntries || {}).length,
       waitingCountCalculated: displayQueueCount,
       personalQueueStatus: personalQueue.status,
@@ -885,14 +894,22 @@
   }
 
   function triggerAutoPromotionIfEligible(station, personalQueue, currentUid) {
+    const currentAvail = station ? Number(station.availableBays || 0) : 0;
+    const prevAvail = lastObservedAvailableBays;
+    if (station) {
+      lastObservedAvailableBays = currentAvail;
+    }
+
+    const bayBecameAvailable = prevAvail === 0 && currentAvail > 0;
     if (
+      !bayBecameAvailable ||
       !currentUid ||
       !station ||
       !personalQueue ||
       personalQueue.status !== "waiting" ||
       personalQueue.queuePosition !== 1 ||
       personalQueue.vehiclesAhead !== 0 ||
-      Number(station.availableBays || 0) <= 0 ||
+      currentAvail <= 0 ||
       isAutoPromoting ||
       !window.FirebaseSensorService ||
       typeof window.FirebaseSensorService.promoteNextWaitingUser !== "function" ||
@@ -1001,7 +1018,14 @@
         joinBtn.textContent = "Joining...";
         try {
           const queueStationId = station.id === "stn-1" ? "station_01" : station.id;
-          const res = await window.FirebaseSensorService.joinStationQueue(queueStationId, vehicleLabel);
+          const res = await window.FirebaseSensorService.joinStationQueue(
+            queueStationId,
+            vehicleLabel,
+            {
+              queueCount: station.queueCount,
+              exitCount: station.exitCount
+            }
+          );
           if (res && res.entry && res.entry.entryId) {
             state.queueEntries = {
               ...(state.queueEntries || {}),
@@ -1166,7 +1190,13 @@
     if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
-      totalEl.textContent = String(Number(pq.totalWaitingCount || 0));
+      const cardQueueCount =
+        pq.status === "waiting"
+          ? Number(pq.vehiclesAhead || 0)
+          : pq.status === "charging"
+            ? 0
+            : Number(pq.totalWaitingCount || 0);
+      totalEl.textContent = String(cardQueueCount);
     }
     availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
 

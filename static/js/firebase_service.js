@@ -527,18 +527,24 @@ window.FirebaseSensorService = (function () {
     const rawQueue = Math.max(0, Number(raw && raw.queue) || 0);
 
     // Zero when no one is in either bay and no one is in queue
-    if (occupiedBays === 0 && rawQueue === 0) {
+    if (occupiedBays === 0 && rawQueue === 0 && !(raw && Number(raw.entry) > Number(raw.exit || 0))) {
       return 0;
     }
 
-    if (raw && (raw.entry != null || raw.exit != null)) {
-      const entryCount = Math.max(0, Number(raw.entry) || 0);
-      const exitCount = Math.max(0, Number(raw.exit) || 0);
-      if (entryCount > 0 || exitCount > 0) {
-        return Math.max(0, entryCount - exitCount - occupiedBays);
-      }
+    const hasEntryExit = raw && (raw.entry != null || raw.exit != null);
+    const entryCount = hasEntryExit ? Math.max(0, Number(raw.entry) || 0) : 0;
+    const exitCount = hasEntryExit ? Math.max(0, Number(raw.exit) || 0) : 0;
+    const counterQueue = hasEntryExit
+      ? Math.max(0, entryCount - exitCount - occupiedBays)
+      : 0;
+
+    if (occupiedBays >= 2) {
+      return Math.max(rawQueue, counterQueue);
     }
-    return occupiedBays >= 2 ? rawQueue : 0;
+    if (hasEntryExit && (entryCount > 0 || exitCount > 0)) {
+      return counterQueue;
+    }
+    return 0;
   }
 
   function computeHardwareAheadForEntry(entry, station) {
@@ -741,14 +747,18 @@ window.FirebaseSensorService = (function () {
     const availBays = station ? Number(station.availableBays) || 0 : 0;
     const totalBays = station ? Number(station.totalBays) || 2 : 2;
     const occBays = station ? Number(station.occupiedBays) || Math.max(0, totalBays - availBays) : 0;
+    const hardwareQueueCount = station ? Math.max(0, Number(station.queueCount) || 0) : 0;
     const waitingEntries = sortWaitingEntries(entriesMap);
-    const totalWaitingCount = waitingEntries.length;
+    const appWaitingCount = waitingEntries.length;
+    const totalWaitingCount = hardwareQueueCount + appWaitingCount;
 
     if (!currentUid) {
       return {
         status: "unauthenticated",
         entryId: null,
         assignedBayId: null,
+        hardwareWaitingCount: hardwareQueueCount,
+        appWaitingCount,
         totalWaitingCount,
         queuePosition: null,
         vehiclesAhead: 0,
@@ -773,6 +783,8 @@ window.FirebaseSensorService = (function () {
         entryId: chargingEntry.entryId,
         assignedBayId: chargingEntry.bayId || null,
         sequence: chargingEntry.sequence,
+        hardwareWaitingCount: hardwareQueueCount,
+        appWaitingCount,
         totalWaitingCount,
         queuePosition: null,
         vehiclesAhead: 0,
@@ -785,14 +797,16 @@ window.FirebaseSensorService = (function () {
       };
     }
 
-    // 2. Active waiting entry for this UID (strict FIFO: smaller permanent sequences ahead + 1)
+    // 2. Active waiting entry for this UID (frozen hardware snapshot + strict FIFO smaller sequences)
     const waitingIdx = waitingEntries.findIndex((e) => e.uid === currentUid);
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
       const mySeq = getFifoSequenceKey(myEntry);
-      const vehiclesAhead = waitingEntries.filter(
+      const hardwareAhead = computeHardwareAheadForEntry(myEntry, station);
+      const appVehiclesAhead = waitingEntries.filter(
         (e) => e.uid !== currentUid && getFifoSequenceKey(e) < mySeq
       ).length;
+      const vehiclesAhead = hardwareAhead + appVehiclesAhead;
       const queuePosition = vehiclesAhead + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,
@@ -871,7 +885,7 @@ window.FirebaseSensorService = (function () {
    * Atomically join the shared Firebase station queue for the signed-in UID.
    * Uses RTDB transactions to prevent duplicate joins and race conditions.
    */
-  async function joinStationQueue(stationId = "station_01", vehicleLabel = "EV") {
+  async function joinStationQueue(stationId = "station_01", vehicleLabel = "EV", hardwareSnapshot = null) {
     if (!db || !auth || !auth.currentUser) {
       throw new Error("Please sign in with your account to join the charging queue.");
     }
@@ -885,6 +899,32 @@ window.FirebaseSensorService = (function () {
     const activeRef = getUserActiveQueueRef(normalizedId, uid);
     const seqRef = getNextSeqRef(normalizedId);
     const cleanVehicle = String(vehicleLabel || "EV").trim().slice(0, 80) || "EV";
+
+    let hwQueueAtJoin =
+      hardwareSnapshot && hardwareSnapshot.queueCount != null
+        ? Math.max(0, Number(hardwareSnapshot.queueCount) || 0)
+        : null;
+    let hwExitAtJoin =
+      hardwareSnapshot && hardwareSnapshot.exitCount != null
+        ? Math.max(0, Number(hardwareSnapshot.exitCount) || 0)
+        : null;
+
+    if (hwQueueAtJoin == null || hwExitAtJoin == null) {
+      try {
+        const curSnap = await db.ref(`voltqueue/${normalizedId}/current`).once("value");
+        const rawCur = curSnap.val();
+        if (rawCur) {
+          const b1 = String(rawCur.bay1 && rawCur.bay1.status || "").toUpperCase() === "EMPTY" ? "Available" : "Occupied";
+          const b2 = String(rawCur.bay2 && rawCur.bay2.status || "").toUpperCase() === "EMPTY" ? "Available" : "Occupied";
+          if (hwQueueAtJoin == null) hwQueueAtJoin = computeHardwareQueueCount(rawCur, b1, b2);
+          if (hwExitAtJoin == null) hwExitAtJoin = Math.max(0, Number(rawCur.exit) || 0);
+        }
+      } catch {
+        // Fallback to 0 if current sensor snapshot unavailable
+      }
+    }
+    hwQueueAtJoin = Math.max(0, Number(hwQueueAtJoin) || 0);
+    hwExitAtJoin = Math.max(0, Number(hwExitAtJoin) || 0);
 
     // Step 1: Reject if user already has an active waiting or charging entry
     const existingSnap = await entriesRef.once("value");
@@ -966,6 +1006,8 @@ window.FirebaseSensorService = (function () {
         vehicle: cleanVehicle,
         status: "waiting",
         sequence,
+        hardwareQueueAtJoin: hwQueueAtJoin,
+        exitCountAtJoin: hwExitAtJoin,
         expiresAt: Date.now() + MAX_WAITING_AGE_MS,
         createdAt: firebase.database.ServerValue.TIMESTAMP,
         updatedAt: firebase.database.ServerValue.TIMESTAMP
