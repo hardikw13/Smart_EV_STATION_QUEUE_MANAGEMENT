@@ -2431,6 +2431,7 @@
     const detailCard = document.getElementById("selectedStationCard");
     const listEl = document.getElementById("stationList");
     const countBadge = document.getElementById("nearbyCountBadge");
+    if (!detailCard || !listEl || !countBadge) return;
 
     if (!state.search.hasSearched || !station) {
       detailCard.innerHTML = `
@@ -3532,6 +3533,7 @@
   let toastTimer = null;
   function showToast(message) {
     const toast = document.getElementById("toast");
+    if (!toast) return;
     toast.textContent = message;
     toast.classList.add("show");
     clearTimeout(toastTimer);
