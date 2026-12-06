@@ -754,15 +754,24 @@
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
-    if (kpiQueueLabel) kpiQueueLabel.textContent = "Total Waiting Queue";
-    if (kpiQCountEl) kpiQCountEl.textContent = String(personalQueue.totalWaitingCount || 0);
+    const displayQueueCount =
+      personalQueue.status === "waiting"
+        ? Number(personalQueue.queuePosition || 0)
+        : personalQueue.status === "charging"
+          ? 0
+          : Number(station.queueCount || 0);
+    if (kpiQueueLabel) {
+      kpiQueueLabel.textContent =
+        personalQueue.status === "waiting" ? "Queue Waiting" : "Total Waiting Queue";
+    }
+    if (kpiQCountEl) kpiQCountEl.textContent = String(displayQueueCount);
     const kpiAfter = kpiQCountEl ? kpiQCountEl.textContent : null;
     if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
 
     console.log("[VoltQueue Debug] Stages 6-7 (renderDashboard KPI update):", {
       firebaseStationId: station.id,
       rawEntryCount: Object.keys(state.queueEntries || {}).length,
-      waitingCountCalculated: personalQueue.totalWaitingCount,
+      waitingCountCalculated: displayQueueCount,
       personalQueueStatus: personalQueue.status,
       dashboardValueBeforeUpdate: kpiBefore,
       dashboardValueAfterUpdate: kpiAfter
@@ -771,7 +780,7 @@
     const effectiveStationQueueCount =
       personalQueue && personalQueue.status === "waiting"
         ? Number(personalQueue.vehiclesAhead || 0)
-        : Number(personalQueue.totalWaitingCount || 0);
+        : Number(station.queueCount || 0);
     const stationFallbackMm2 = window.QueueModel.estimatePersonalWaitTime({
       vehiclesAhead: effectiveStationQueueCount,
       availableBays: station.availableBays,
@@ -1068,7 +1077,13 @@
     if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
-      totalEl.textContent = String(pq.totalWaitingCount != null ? pq.totalWaitingCount : 0);
+      const cardQueueCount =
+        pq.status === "waiting"
+          ? Number(pq.queuePosition || 0)
+          : pq.status === "charging"
+            ? 0
+            : Number(station.queueCount || 0);
+      totalEl.textContent = String(cardQueueCount);
     }
     availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
 
@@ -1269,13 +1284,11 @@
     const vehiclesAhead =
       personalQueue && personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : null;
     const queueCount =
-      personalQueue && personalQueue.totalWaitingCount != null
-        ? Number(personalQueue.totalWaitingCount || 0)
-        : Number(station.queueCount || 0);
+      vehiclesAhead != null ? vehiclesAhead : Number(station.queueCount || 0);
 
     // Local fallback only if the backend server itself is unreachable
     const clientMm2 = window.QueueModel.estimatePersonalWaitTime({
-      vehiclesAhead: vehiclesAhead != null ? vehiclesAhead : queueCount,
+      vehiclesAhead: queueCount,
       availableBays: station.availableBays,
       occupiedBays: station.occupiedBays,
       arrivalRate: station.arrivalRate,
@@ -1292,11 +1305,8 @@
       station.occupiedBays,
       bay1Status,
       bay2Status,
-      bay1.distanceCm ?? "",
-      bay2.distanceCm ?? "",
       station.entryCount ?? "",
-      station.exitCount ?? "",
-      station.sensorUpdatedAtMs ?? ""
+      station.exitCount ?? ""
     ].join("|");
 
     if (hybridPredictionState.lastSignature === sig && hybridPredictionState.lastData) {
