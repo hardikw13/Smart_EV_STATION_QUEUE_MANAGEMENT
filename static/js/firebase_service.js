@@ -697,7 +697,20 @@ window.FirebaseSensorService = (function () {
   }
 
   function getWaitingQueueCount(entriesMap) {
-    return sortWaitingEntries(entriesMap).length;
+    const waiting = sortWaitingEntries(entriesMap);
+    console.log("[VoltQueue Debug] Stage 4-5 (getWaitingQueueCount):", {
+      rawEntryCount: Object.keys(entriesMap || {}).length,
+      waitingEntries: waiting.map((e) => ({
+        entryId: e.entryId,
+        uid: e.uid,
+        status: e.status,
+        sequence: e.sequence,
+        createdAt: e.createdAt,
+        updatedAt: e.updatedAt
+      })),
+      finalWaitingCount: waiting.length
+    });
+    return waiting.length;
   }
 
   /**
@@ -1215,12 +1228,30 @@ window.FirebaseSensorService = (function () {
    */
   function subscribeToStationQueue(stationId = "station_01", onQueueUpdate, onError) {
     if (!db || !auth || !auth.currentUser) {
+      console.warn("[VoltQueue Debug] subscribeToStationQueue skipped (no active Firebase auth):", {
+        stationId,
+        hasDb: Boolean(db),
+        hasAuth: Boolean(auth),
+        currentUid: auth && auth.currentUser ? auth.currentUser.uid : null
+      });
       return null;
     }
 
     const entriesRef = getQueueEntriesRef(stationId);
+    const normalizedId = normalizeStationId(stationId);
     const handleSnapshot = (snapshot) => {
-      onQueueUpdate(snapshot.val() || {});
+      const rawEntries = snapshot.val() || {};
+      const entryCount = Object.keys(rawEntries).length;
+      const waitingEntries = sortWaitingEntries(rawEntries);
+      console.log("[VoltQueue Debug] Stages 1-5 (Firebase queue_entries snapshot):", {
+        firebaseStationId: normalizedId,
+        rtdbPath: `voltqueue/${normalizedId}/queue_entries`,
+        rawQueueEntries: rawEntries,
+        receivedEntryCount: entryCount,
+        waitingEntriesFiltered: waitingEntries,
+        finalCalculatedWaitingCount: waitingEntries.length
+      });
+      onQueueUpdate(rawEntries);
     };
 
     entriesRef.on("value", handleSnapshot, (error) => {

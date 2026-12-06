@@ -416,6 +416,10 @@
       typeof window.FirebaseSensorService.hasActiveAuthSession === "function" &&
       !window.FirebaseSensorService.hasActiveAuthSession()
     ) {
+      console.log("[VoltQueue Debug] syncQueueSubscription skipped: no active Firebase Auth session", {
+        stationId,
+        stateUserUid: state.user && state.user.uid ? state.user.uid : null
+      });
       return;
     }
     const normalizedId = !stationId || stationId === "stn-1" ? "station_01" : stationId;
@@ -431,6 +435,11 @@
       activeBaySessionsUnsubscribe = null;
     }
     activeQueueStationId = normalizedId;
+    console.log("[VoltQueue Debug] Stage 1 (Subscribing to station queue):", {
+      requestedStationId: stationId,
+      normalizedStationId: normalizedId,
+      forceRestart
+    });
 
     if (
       window.FirebaseSensorService &&
@@ -440,6 +449,10 @@
         normalizedId,
         (entriesMap) => {
           state.queueEntries = entriesMap || {};
+          console.log("[VoltQueue Debug] Listener callback executing in app.js:", {
+            firebaseStationId: normalizedId,
+            receivedEntryCount: Object.keys(state.queueEntries).length
+          });
           renderDashboard();
           renderStationsSection();
         },
@@ -735,6 +748,7 @@
     const kpiAvailEl = document.getElementById("kpiAvailable");
     const kpiOccEl = document.getElementById("kpiOccupied");
     const kpiQCountEl = document.getElementById("kpiQueueCount");
+    const kpiBefore = kpiQCountEl ? kpiQCountEl.textContent : null;
     if (kpiAvailEl) kpiAvailEl.textContent = `${station.availableBays} / ${station.totalBays}`;
     if (kpiOccEl) kpiOccEl.textContent = `${station.occupiedBays} / ${station.totalBays}`;
 
@@ -742,7 +756,17 @@
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
     if (kpiQueueLabel) kpiQueueLabel.textContent = "Total Waiting Queue";
     if (kpiQCountEl) kpiQCountEl.textContent = String(personalQueue.totalWaitingCount || 0);
+    const kpiAfter = kpiQCountEl ? kpiQCountEl.textContent : null;
     if (kpiWaitLabel) kpiWaitLabel.textContent = "Your Est. Wait Time";
+
+    console.log("[VoltQueue Debug] Stages 6-7 (renderDashboard KPI update):", {
+      firebaseStationId: station.id,
+      rawEntryCount: Object.keys(state.queueEntries || {}).length,
+      waitingCountCalculated: personalQueue.totalWaitingCount,
+      personalQueueStatus: personalQueue.status,
+      dashboardValueBeforeUpdate: kpiBefore,
+      dashboardValueAfterUpdate: kpiAfter
+    });
 
     const effectiveStationQueueCount =
       personalQueue && personalQueue.status === "waiting"
