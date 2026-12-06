@@ -793,9 +793,17 @@
         joinBtn.textContent = "Joining...";
         try {
           const res = await window.FirebaseSensorService.joinStationQueue(station.id, vehicleLabel);
+          if (res && res.entry && res.entry.entryId) {
+            state.queueEntries = {
+              ...(state.queueEntries || {}),
+              [res.entry.entryId]: res.entry
+            };
+            renderDashboard();
+            renderStationsSection();
+          }
           showToast(
             res.alreadyInQueue
-              ? "You are already in the shared queue"
+              ? "Synced your active entry in the shared queue"
               : "Joined the shared charging queue"
           );
         } catch (err) {

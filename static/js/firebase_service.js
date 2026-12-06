@@ -841,7 +841,15 @@ window.FirebaseSensorService = (function () {
           current.status === "charging" ||
           current.status === "claiming")
       ) {
-        return; // Abort transaction
+        const linkedEntry = current.entryId ? existingMap[current.entryId] : null;
+        const stillActiveInEntries =
+          linkedEntry &&
+          linkedEntry.uid === uid &&
+          (linkedEntry.status === "waiting" || linkedEntry.status === "charging");
+        if (stillActiveInEntries) {
+          return; // Abort transaction: truly active entry exists
+        }
+        // Otherwise overwrite stale user_active_queue lock
       }
       return {
         entryId,
