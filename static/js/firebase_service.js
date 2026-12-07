@@ -61,6 +61,16 @@ window.FirebaseSensorService = (function () {
     return Boolean(MAP_CONFIG && MAP_CONFIG.provider && MAP_CONFIG.apiKey);
   }
 
+  function isBaySensorEmptyStatus(rawStatus) {
+    const status = String(rawStatus || "").trim().toUpperCase();
+    return status === "EMPTY" || status === "CHECK" || status === "CHECKING";
+  }
+
+  function getBayStatusFromSensor(bay) {
+    const rawStatus = typeof bay === "string" ? bay : bay && bay.status;
+    return isBaySensorEmptyStatus(rawStatus) ? "Available" : "Occupied";
+  }
+
   /**
    * Normalize station data to 2 charging bays and calculate wait time.
    */
@@ -114,13 +124,7 @@ window.FirebaseSensorService = (function () {
         throw new Error("Station sensor data not found");
       }
 
-      // Convert Firebase status and sensor fields safely
-      function getBayStatus(bay) {
-        const status = String(bay.status || "").toUpperCase();
-        if (status === "EMPTY") return "Available";
-        return "Occupied";
-      }
-
+      // Convert Firebase status and sensor fields safely (EMPTY and CHECK mean bay clear/empty)
       function parseDistanceCm(bay) {
         if (!bay || bay.distance_cm == null || bay.distance_cm === "") return null;
         const n = Number(bay.distance_cm);
@@ -130,8 +134,8 @@ window.FirebaseSensorService = (function () {
       const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
       const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 86400000;
 
-      const bay1Status = getBayStatus(raw.bay1);
-      const bay2Status = getBayStatus(raw.bay2);
+      const bay1Status = getBayStatusFromSensor(raw.bay1);
+      const bay2Status = getBayStatusFromSensor(raw.bay2);
       const rawStation = {
         id: "station_01",
         name: "VoltQueue Charging Station",
@@ -409,11 +413,6 @@ window.FirebaseSensorService = (function () {
         return;
       }
 
-      function getBayStatus(bay) {
-        const status = String(bay.status || "").toUpperCase();
-        return status === "EMPTY" ? "Available" : "Occupied";
-      }
-
       function parseDistanceCm(bay) {
         if (!bay || bay.distance_cm == null || bay.distance_cm === "") return null;
         const n = Number(bay.distance_cm);
@@ -423,8 +422,8 @@ window.FirebaseSensorService = (function () {
       const sensorUpdatedAtMs = parseSensorTimestampMs(raw);
       const isStale = sensorUpdatedAtMs != null && (Date.now() - sensorUpdatedAtMs) > 86400000;
 
-      const bay1Status = getBayStatus(raw.bay1);
-      const bay2Status = getBayStatus(raw.bay2);
+      const bay1Status = getBayStatusFromSensor(raw.bay1);
+      const bay2Status = getBayStatusFromSensor(raw.bay2);
       const rawStation = {
         id: "station_01",
         name: "VoltQueue Charging Station",
@@ -524,27 +523,20 @@ window.FirebaseSensorService = (function () {
   function computeHardwareQueueCount(raw, bay1Status, bay2Status) {
     const occupiedBays =
       (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
-    const rawQueue = Math.max(0, Number(raw && raw.queue) || 0);
 
-    // Zero when no one is in either bay and no one is in queue
-    if (occupiedBays === 0 && rawQueue === 0 && !(raw && Number(raw.entry) > Number(raw.exit || 0))) {
+    // Physical waiting queue is 0 whenever at least one charging bay is empty/available
+    if (occupiedBays < 2) {
       return 0;
     }
 
-    const hasEntryExit = raw && (raw.entry != null || raw.exit != null);
-    const entryCount = hasEntryExit ? Math.max(0, Number(raw.entry) || 0) : 0;
-    const exitCount = hasEntryExit ? Math.max(0, Number(raw.exit) || 0) : 0;
-    const counterQueue = hasEntryExit
-      ? Math.max(0, entryCount - exitCount - occupiedBays)
-      : 0;
-
-    if (occupiedBays >= 2) {
-      return Math.max(rawQueue, counterQueue);
+    if (raw && (raw.entry != null || raw.exit != null)) {
+      const entryCount = Math.max(0, Number(raw.entry) || 0);
+      const exitCount = Math.max(0, Number(raw.exit) || 0);
+      if (entryCount > 0 || exitCount > 0) {
+        return Math.max(0, entryCount - exitCount - occupiedBays);
+      }
     }
-    if (hasEntryExit && (entryCount > 0 || exitCount > 0)) {
-      return counterQueue;
-    }
-    return 0;
+    return Math.max(0, Number(raw && raw.queue) || 0);
   }
 
   function computeHardwareAheadForEntry(entry, station) {
@@ -914,8 +906,8 @@ window.FirebaseSensorService = (function () {
         const curSnap = await db.ref(`voltqueue/${normalizedId}/current`).once("value");
         const rawCur = curSnap.val();
         if (rawCur) {
-          const b1 = String(rawCur.bay1 && rawCur.bay1.status || "").toUpperCase() === "EMPTY" ? "Available" : "Occupied";
-          const b2 = String(rawCur.bay2 && rawCur.bay2.status || "").toUpperCase() === "EMPTY" ? "Available" : "Occupied";
+          const b1 = getBayStatusFromSensor(rawCur.bay1);
+          const b2 = getBayStatusFromSensor(rawCur.bay2);
           if (hwQueueAtJoin == null) hwQueueAtJoin = computeHardwareQueueCount(rawCur, b1, b2);
           if (hwExitAtJoin == null) hwExitAtJoin = Math.max(0, Number(rawCur.exit) || 0);
         }
@@ -1308,15 +1300,17 @@ window.FirebaseSensorService = (function () {
 
     let sensorCleared = false;
     if (bayKey) {
+      let rawSensorStatus = "";
       try {
         const sensorSnap = await db.ref(`voltqueue/${normalizedId}/current/${bayKey}/status`).once("value");
-        const sensorStatus = String(sensorSnap.val() || "").toUpperCase();
-        sensorCleared = sensorStatus === "EMPTY";
+        rawSensorStatus = String(sensorSnap.val() || "").trim().toUpperCase();
+        sensorCleared = isBaySensorEmptyStatus(rawSensorStatus);
       } catch {
         sensorCleared = false;
       }
 
-      const nextBayStatus = sensorCleared ? "idle" : "awaiting_vehicle_exit";
+      const canWriteIdleByRule = rawSensorStatus === "EMPTY";
+      const nextBayStatus = canWriteIdleByRule ? "idle" : "awaiting_vehicle_exit";
       const bayRef = db.ref(`voltqueue/${normalizedId}/bay_sessions/${bayKey}`);
 
       await bayRef.transaction((current) => {
@@ -1326,7 +1320,7 @@ window.FirebaseSensorService = (function () {
         return {
           bayId: bayKey,
           status: nextBayStatus,
-          entryId: sensorCleared ? null : entryId,
+          entryId: canWriteIdleByRule ? null : entryId,
           uid: null,
           vehicle: null,
           startedAt: current ? current.startedAt || null : null,

@@ -66,7 +66,7 @@ def _normalize_bay_status_for_model(raw_status: Any) -> Optional[str]:
     if raw_status is None:
         return None
     text = str(raw_status).strip().upper()
-    if text == "EMPTY":
+    if text in ("EMPTY", "CHECK", "CHECKING"):
         return "EMPTY"
     if text in ("OCCUPIED", "BUSY", "FULL", "CHARGING"):
         return "OCCUPIED"
