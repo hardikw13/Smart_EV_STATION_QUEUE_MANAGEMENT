@@ -523,27 +523,22 @@ window.FirebaseSensorService = (function () {
   function computeHardwareQueueCount(raw, bay1Status, bay2Status) {
     const occupiedBays =
       (bay1Status === "Occupied" ? 1 : 0) + (bay2Status === "Occupied" ? 1 : 0);
-    const isRawEmpty = (bay) =>
-      String((typeof bay === "string" ? bay : bay && bay.status) || "").trim().toUpperCase() === "EMPTY";
-    const activeSensorBays =
-      raw && raw.bay1 && raw.bay2
-        ? (!isRawEmpty(raw.bay1) ? 1 : 0) + (!isRawEmpty(raw.bay2) ? 1 : 0)
-        : occupiedBays;
-    const baysCounted = Math.max(occupiedBays, activeSensorBays);
 
-    // No cars in either bay (both EMPTY) -> physical waiting queue is 0
-    if (baysCounted === 0) {
+    // If any one bay is empty, hardware waiting queue is 0
+    if (occupiedBays < 2) {
       return 0;
     }
 
     if (raw && (raw.entry != null || raw.exit != null)) {
       const entryCount = Math.max(0, Number(raw.entry) || 0);
       const exitCount = Math.max(0, Number(raw.exit) || 0);
-      if (entryCount > 0 || exitCount > 0) {
-        return Math.max(0, entryCount - exitCount - baysCounted);
+      const inside = entryCount - exitCount;
+      if (inside <= 2) {
+        return 0;
       }
+      return inside - 2;
     }
-    return occupiedBays >= 2 ? Math.max(0, Number(raw && raw.queue) || 0) : 0;
+    return Math.max(0, Number(raw && raw.queue) || 0);
   }
 
   function computeHardwareAheadForEntry(entry, station) {
@@ -551,8 +546,11 @@ window.FirebaseSensorService = (function () {
     if (!entry || entry.hardwareQueueAtJoin == null) {
       return currentHardwareQueue;
     }
-    const snapshotAtJoin = Math.max(0, Number(entry.hardwareQueueAtJoin) || 0);
-    return Math.min(snapshotAtJoin, currentHardwareQueue);
+    const currentExit = station ? Math.max(0, Number(station.exitCount) || 0) : 0;
+    const exitAtJoin = Math.max(0, Number(entry.exitCountAtJoin) || 0);
+    const exitsSinceJoin = Math.max(0, currentExit - exitAtJoin);
+    const snapshotRemaining = Math.max(0, Number(entry.hardwareQueueAtJoin) - exitsSinceJoin);
+    return Math.min(snapshotRemaining, currentHardwareQueue);
   }
 
   function normalizeBayId(rawId, index = 0) {
@@ -798,11 +796,11 @@ window.FirebaseSensorService = (function () {
     if (waitingIdx !== -1) {
       const myEntry = waitingEntries[waitingIdx];
       const mySeq = getFifoSequenceKey(myEntry);
-      const hardwareAhead = computeHardwareAheadForEntry(myEntry, station);
+      const hardwareAhead = Math.max(0, computeHardwareAheadForEntry(myEntry, station));
       const appVehiclesAhead = waitingEntries.filter(
         (e) => e.uid !== currentUid && getFifoSequenceKey(e) < mySeq
       ).length;
-      const vehiclesAhead = hardwareAhead + appVehiclesAhead;
+      const vehiclesAhead = Math.max(0, hardwareAhead + appVehiclesAhead);
       const queuePosition = vehiclesAhead + 1;
       const waitInfo = window.QueueModel.estimatePersonalWaitTime({
         vehiclesAhead,

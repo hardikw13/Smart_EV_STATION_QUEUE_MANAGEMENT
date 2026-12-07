@@ -705,8 +705,6 @@
     );
     state.personalQueue = personalQueue;
 
-    triggerAutoPromotionIfEligible(station, personalQueue, currentUid);
-
     const sessionTimes = window.QueueModel.estimateSessionTimes({
       availableBays: station.availableBays,
       queueCount: personalQueue.status === "waiting" ? personalQueue.vehiclesAhead : 0,
@@ -762,15 +760,9 @@
 
     const kpiQueueLabel = document.getElementById("kpiQueueLabel");
     const kpiWaitLabel = document.getElementById("kpiWaitLabel");
-    const displayQueueCount =
-      personalQueue.status === "waiting"
-        ? Number(personalQueue.vehiclesAhead || 0)
-        : personalQueue.status === "charging"
-          ? 0
-          : Number(personalQueue.totalWaitingCount || 0);
+    const displayQueueCount = Number(personalQueue.totalWaitingCount || 0);
     if (kpiQueueLabel) {
-      kpiQueueLabel.textContent =
-        personalQueue.status === "waiting" ? "Queue Ahead of You" : "Total Waiting Queue";
+      kpiQueueLabel.textContent = "Total Waiting Queue";
     }
     if (kpiQCountEl) kpiQCountEl.textContent = String(displayQueueCount);
     const kpiAfter = kpiQCountEl ? kpiQCountEl.textContent : null;
@@ -1190,13 +1182,7 @@
     if (!badge || !posEl || !aheadEl || !waitEl || !availEl || !statusTextEl || !msgEl) return;
 
     if (totalEl) {
-      const cardQueueCount =
-        pq.status === "waiting"
-          ? Number(pq.vehiclesAhead || 0)
-          : pq.status === "charging"
-            ? 0
-            : Number(pq.totalWaitingCount || 0);
-      totalEl.textContent = String(cardQueueCount);
+      totalEl.textContent = String(Number(pq.totalWaitingCount || 0));
     }
     availEl.textContent = `${station.availableBays} / ${station.totalBays}`;
 
@@ -1231,11 +1217,9 @@
       waitEl.textContent = waitDisplay;
       statusTextEl.textContent = "Waiting";
 
-      if (pq.vehiclesAhead < station.availableBays && station.availableBays > 0) {
+      if (pq.queuePosition === 1 && station.availableBays > 0) {
         msgEl.textContent =
-          pq.queuePosition === 1
-            ? "You are #1 in line and a charging bay is available. Click Start Charging to claim a bay."
-            : `You are #${pq.queuePosition} in line and ${station.availableBays} bays are available. Click Start Charging to claim a bay.`;
+          "You are #1 in line and a charging bay is available. Click Start Charging to claim a bay.";
         if (startBtn) startBtn.classList.remove("hidden");
       } else if (pq.queuePosition === 1) {
         msgEl.textContent =
@@ -1406,11 +1390,11 @@
       station.availableBays > queueCount
         ? { waitMinutes: 0, waitLabel: "No wait" }
         : window.QueueModel.estimateWaitTime({
-            availableBays: station.availableBays,
-            queueCount,
-            arrivalRate: station.arrivalRate,
-            serviceRate: station.serviceRate
-          });
+          availableBays: station.availableBays,
+          queueCount,
+          arrivalRate: station.arrivalRate,
+          serviceRate: station.serviceRate
+        });
 
     const sig = [
       station.id,
